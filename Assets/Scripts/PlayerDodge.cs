@@ -1,151 +1,157 @@
+using System.Collections;
 using UnityEngine;
 using UnityEngine.InputSystem;
-using StarterAssets; // Needed to talk to the FirstPersonController
-using System.Collections;
+using StarterAssets;
 
+/// <summary>
+/// Responsive third-person-independent dodge for the Starter Assets first-person controller.
+/// Attach to the same GameObject as CharacterController and FirstPersonController.
+/// Press F to dodge. Direction follows current WASD/stick input; while stationary it dodges
+/// in the camera's forward direction. CharacterController collision remains active throughout.
+/// </summary>
+[RequireComponent(typeof(CharacterController))]
 public class PlayerDodge : MonoBehaviour
 {
-    private CharacterController controller;
-    private FirstPersonController fpsController;
-    private Camera playerCamera;
+    [Header("Dodge Input")]
+    [Tooltip("Keyboard key used to dodge. Default: F")]
+    public Key dodgeKey = Key.F;
 
-    [Header("Camera Transform (Drag PlayerCameraRoot here)")]
-    public Transform cameraRoot;
+    [Header("Movement")]
+    [Min(0.1f)] public float dodgeDistance = 3.0f;
+    [Min(0.05f)] public float dodgeDuration = 0.28f;
+    [Min(0f)] public float dodgeCooldown = 1.05f;
+    [Range(0.1f, 1f)] public float invulnerabilityFraction = 0.72f;
 
-    [Header("Dodge Settings")]
-    public float dodgeDistance = 2.5f;     
-    public float dodgeDuration = 0.14f;    
-    public float dodgeCooldown = 0.6f;     
-    
-    [HideInInspector] public bool isInvulnerable = false; 
-    private bool isDodging = false;
-    private float lastDodgeTime = -999f;
+    [Header("Feedback")]
+    [Tooltip("Small shake on dodge. Uses the existing CameraShake component if present in the scene.")]
+    public bool useCameraShake = true;
+    public float shakeDuration = 0.12f;
+    public float shakeMagnitude = 0.045f;
 
-    [Header("Camera Juice (FOV & Tilt)")]
-    public float fovKickAmount = 8f;      
-    public float maxTiltAngle = 7f;        
-    private float defaultFOV;
-    private float currentTiltAngle = 0f;
+    [Header("Optional Camera Reference")]
+    [Tooltip("Optional. If empty, MainCamera is used for the stationary forward dodge direction.")]
+    public Transform viewTransform;
 
-    void Start()
+    [HideInInspector] public bool isInvulnerable;
+    public bool IsDodging { get; private set; }
+
+    private CharacterController characterController;
+    private FirstPersonController firstPersonController;
+    private StarterAssetsInputs starterInputs;
+    private Coroutine dodgeRoutine;
+    private float nextDodgeTime;
+
+    private void Awake()
     {
-        controller = GetComponent<CharacterController>();
-        fpsController = GetComponent<FirstPersonController>();
-        playerCamera = Camera.main;
+        characterController = GetComponent<CharacterController>();
+        firstPersonController = GetComponent<FirstPersonController>();
+        starterInputs = GetComponent<StarterAssetsInputs>();
 
-        if (playerCamera != null)
-            defaultFOV = playerCamera.fieldOfView;
-
-        if (cameraRoot == null && playerCamera != null)
-            cameraRoot = playerCamera.transform.parent;
+        if (viewTransform == null && Camera.main != null)
+            viewTransform = Camera.main.transform;
     }
 
-    void Update()
+    private void Update()
     {
-        if (!isDodging && Time.time >= lastDodgeTime + dodgeCooldown)
+        if (IsDodging || Time.time < nextDodgeTime)
+            return;
+
+        if (DodgePressed())
         {
-            if (Keyboard.current != null && Keyboard.current.fKey.wasPressedThisFrame)
-            {
-                Vector3 dodgeDir = GetDodgeDirection();
-                if (dodgeDir != Vector3.zero)
-                {
-                    float tiltSign = Vector3.Dot(playerCamera.transform.right, dodgeDir);
-                    StartCoroutine(ExecuteDodge(dodgeDir, tiltSign));
-                }
-            }
+            Vector3 direction = GetDodgeDirection();
+            if (direction.sqrMagnitude > 0.001f)
+                dodgeRoutine = StartCoroutine(PerformDodge(direction));
         }
     }
 
-    // LateUpdate runs AFTER FirstPersonController finishes moving the camera, preventing jitter
-    void LateUpdate()
+    private bool DodgePressed()
     {
-        if (cameraRoot != null && Mathf.Abs(currentTiltAngle) > 0.01f)
-        {
-            Vector3 currentRot = cameraRoot.localEulerAngles;
-            cameraRoot.localEulerAngles = new Vector3(currentRot.x, currentRot.y, currentTiltAngle);
-        }
+#if ENABLE_INPUT_SYSTEM
+        return Keyboard.current != null && Keyboard.current[dodgeKey].wasPressedThisFrame;
+#else
+        return Input.GetKeyDown(KeyCode.F);
+#endif
     }
 
-    Vector3 GetDodgeDirection()
+    private Vector3 GetDodgeDirection()
     {
-        Vector3 dir = Vector3.zero;
-        Transform camTransform = playerCamera.transform;
+        // Starter Assets already converts WASD / gamepad input into this Vector2.
+        if (starterInputs != null && starterInputs.move.sqrMagnitude > 0.04f)
+        {
+            Vector2 input = Vector2.ClampMagnitude(starterInputs.move, 1f);
+            Vector3 direction = transform.right * input.x + transform.forward * input.y;
+            direction.y = 0f;
+            if (direction.sqrMagnitude > 0.001f)
+                return direction.normalized;
+        }
 
-        Vector3 forward = camTransform.forward;
-        Vector3 right = camTransform.right;
+        // No movement input: dodge forward relative to where the player is looking.
+        Transform reference = viewTransform != null ? viewTransform : transform;
+        Vector3 forward = reference.forward;
         forward.y = 0f;
-        right.y = 0f;
-        forward.Normalize();
-        right.Normalize();
-
-        Keyboard kb = Keyboard.current;
-        if (kb == null) return Vector3.zero;
-
-        if (kb.wKey.isPressed) dir += forward;
-        if (kb.sKey.isPressed) dir -= forward;
-        if (kb.dKey.isPressed) dir += right;
-        if (kb.aKey.isPressed) dir -= right;
-
-        if (dir == Vector3.zero) dir = -forward; 
-
-        return dir.normalized;
+        if (forward.sqrMagnitude < 0.001f)
+            forward = transform.forward;
+        return forward.normalized;
     }
 
-    IEnumerator ExecuteDodge(Vector3 direction, float tiltDir)
+    private IEnumerator PerformDodge(Vector3 direction)
     {
-        isDodging = true;
-        isInvulnerable = true; 
-        lastDodgeTime = Time.time;
+        IsDodging = true;
+        isInvulnerable = true;
+        nextDodgeTime = Time.time + dodgeCooldown;
 
-        // 1. Pause normal walking movement so it doesn't fight the dodge
-        if (fpsController != null)
-            fpsController.enabled = false;
+        // Pause Starter Assets movement so its normal movement does not fight the dash.
+        // CharacterController stays enabled, so walls and obstacles still stop the player.
+        bool restoreController = firstPersonController != null && firstPersonController.enabled;
+        if (restoreController)
+            firstPersonController.enabled = false;
+
+        if (useCameraShake)
+            CameraShake.TriggerShake(shakeDuration, shakeMagnitude);
 
         float elapsed = 0f;
+        float invulnerabilityTime = dodgeDuration * invulnerabilityFraction;
         Vector3 startPosition = transform.position;
-        Vector3 targetPosition = startPosition + (direction * dodgeDistance);
-        targetPosition.y = startPosition.y;
 
         while (elapsed < dodgeDuration)
         {
-            float t = elapsed / dodgeDuration;
-            float curveT = Mathf.Sin(t * Mathf.PI); 
+            float delta = Mathf.Min(Time.deltaTime, dodgeDuration - elapsed);
+            float previousT = Mathf.Clamp01(elapsed / dodgeDuration);
+            elapsed += delta;
+            float currentT = Mathf.Clamp01(elapsed / dodgeDuration);
 
-            // Smooth FOV kick
-            if (playerCamera != null)
-                playerCamera.fieldOfView = Mathf.Lerp(defaultFOV, defaultFOV + fovKickAmount, curveT);
+            // Ease-out displacement: immediate response, then a controlled finish.
+            float previousCurve = 1f - Mathf.Pow(1f - previousT, 2.4f);
+            float currentCurve = 1f - Mathf.Pow(1f - currentT, 2.4f);
+            float stepDistance = (currentCurve - previousCurve) * dodgeDistance;
 
-            // Set tilt angle (applied cleanly in LateUpdate)
-            currentTiltAngle = -tiltDir * maxTiltAngle * curveT;
+            // Keep the dash horizontal; CharacterController resolves collisions and slopes.
+            characterController.Move(direction * stepDistance);
 
-            // Smooth frame-by-frame movement
-            float moveT = Mathf.Sin(t * Mathf.PI * 0.5f); 
-            Vector3 nextPos = Vector3.Lerp(startPosition, targetPosition, moveT);
-            controller.Move(nextPos - transform.position);
+            if (elapsed >= invulnerabilityTime)
+                isInvulnerable = false;
 
-            elapsed += Time.deltaTime;
             yield return null;
         }
 
-        // Final placement
-        controller.Move(targetPosition - transform.position);
+        isInvulnerable = false;
+        IsDodging = false;
+        if (restoreController && firstPersonController != null)
+            firstPersonController.enabled = true;
+        dodgeRoutine = null;
+    }
 
-        // Reset camera values cleanly
-        if (playerCamera != null)
-            playerCamera.fieldOfView = defaultFOV;
-
-        currentTiltAngle = 0f;
-        if (cameraRoot != null)
+    private void OnDisable()
+    {
+        if (dodgeRoutine != null)
         {
-            Vector3 resetRot = cameraRoot.localEulerAngles;
-            cameraRoot.localEulerAngles = new Vector3(resetRot.x, resetRot.y, 0f);
+            StopCoroutine(dodgeRoutine);
+            dodgeRoutine = null;
         }
 
-        // 2. Re-enable normal walking movement immediately
-        if (fpsController != null)
-            fpsController.enabled = true;
-
-        isInvulnerable = false; 
-        isDodging = false;
+        isInvulnerable = false;
+        IsDodging = false;
+        if (firstPersonController != null && !firstPersonController.enabled)
+            firstPersonController.enabled = true;
     }
 }
