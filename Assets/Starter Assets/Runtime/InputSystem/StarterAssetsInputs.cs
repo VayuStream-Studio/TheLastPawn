@@ -43,7 +43,15 @@ namespace StarterAssets
 
 		public void OnSprint(InputValue value)
 		{
-			SprintInput(value.isPressed);
+            bool pressed = value.isPressed;
+            if (LastPawnCameraSettings.SprintToggle)
+            {
+                if (pressed) SprintInput(!sprint);
+            }
+            else
+            {
+                SprintInput(pressed);
+            }
 		}
 #endif
 
@@ -75,7 +83,14 @@ namespace StarterAssets
 
 		private void SetCursorState(bool newState)
 		{
+            if (LastPawnCameraSettings.UIRequiresUnlockedCursor)
+            {
+                Cursor.lockState = CursorLockMode.None;
+                Cursor.visible = true;
+                return;
+            }
 			Cursor.lockState = newState ? CursorLockMode.Locked : CursorLockMode.None;
+            Cursor.visible = !newState;
 		}
 	}
 	

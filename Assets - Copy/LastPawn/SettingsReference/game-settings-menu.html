@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Game Settings Menu</title>
+<!--
+  GAME SETTINGS MENU - single self-contained file (HTML + CSS + JS, no dependencies).
+  Tabs: Video, Controls, Audio, Gameplay, Accessibility, Interface.
+  Features: quality presets, key rebinding with conflict swap, 15 s revert timer for display changes,
+  live preview, per-tab and global reset, export/import as JSON, saved to localStorage.
+  To add a setting: add one object to the TABS array below. Read values anywhere with S.<key>.
+-->
+<style>
+:root{color-scheme:dark;--bg:#0b161d;--panel:#112029;--row:#162833;--edge:#33505f;--trim:#c79a52;--text:#dbe6ec;--dim:#7d96a4;--ok:#6fcf8a;--bad:#ef6b62}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font-family:Rajdhani,"Segoe UI",Arial,sans-serif;font-weight:600;font-size:17px;color:var(--text);user-select:none;
+background:radial-gradient(ellipse at 70% 110%,#3b6a73 0,transparent 55%),linear-gradient(#1b3140,var(--bg));display:grid;place-items:center}
+#menu{width:min(1100px,98vw);height:min(720px,96vh);display:grid;grid-template-columns:170px 1fr 280px;grid-template-rows:auto 1fr auto;background:var(--panel);border:1px solid var(--edge);border-top:2px solid var(--trim);box-shadow:0 30px 80px #000a}
+header{grid-column:1/4;display:flex;justify-content:space-between;align-items:center;padding:12px 18px;border-bottom:1px solid var(--edge);font-size:24px}
+header small{font-size:14px;color:var(--dim)}
+nav{display:flex;flex-direction:column;padding:10px 0;border-right:1px solid var(--edge);overflow:auto}
+nav button{all:unset;cursor:pointer;padding:12px 18px;color:var(--dim);border-left:3px solid transparent}
+nav button:hover{color:var(--text);background:#ffffff08}
+nav button.on{color:var(--text);border-left-color:var(--trim);background:linear-gradient(90deg,#c79a5226,transparent)}
+nav button:focus-visible,.btn:focus-visible,select:focus-visible,input:focus-visible,.key:focus-visible{outline:2px solid var(--trim);outline-offset:1px}
+main{overflow:auto;padding:8px 18px}
+.row{display:grid;grid-template-columns:1fr 250px;gap:14px;align-items:center;padding:9px 10px;margin:3px 0;background:var(--row);border-left:2px solid transparent}
+.row:hover{border-left-color:var(--trim)}
+.row.bad{border-left-color:var(--bad)}
+.row .l{display:flex;flex-direction:column}.row .l small{color:var(--dim);font-size:13px;font-weight:500}
+.ctl{display:flex;align-items:center;gap:10px;justify-content:flex-end}
+.val{min-width:52px;text-align:right;color:var(--trim)}
+input[type=range]{flex:1;accent-color:var(--trim);min-width:0}
+select,.key{font:inherit;color:var(--text);background:#0a141a;border:1px solid var(--edge);padding:5px 8px;width:100%;cursor:pointer}
+.key{text-align:center;color:var(--trim)}.key.listen{border-color:var(--trim);color:#fff;animation:p 1s infinite}
+@keyframes p{50%{background:#2a2112}}
+.sw{position:relative;width:46px;height:24px;background:#0a141a;border:1px solid var(--edge);cursor:pointer;flex:none}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;background:var(--dim);transition:.15s}
+.sw[aria-checked=true]{border-color:var(--trim)}.sw[aria-checked=true]::after{left:24px;background:var(--trim)}
+.sec{margin:14px 0 4px;color:var(--trim);font-size:15px}
+aside{border-left:1px solid var(--edge);padding:14px;display:flex;flex-direction:column;gap:10px}
+#pv{position:relative;height:170px;overflow:hidden;border:1px solid var(--edge);background:linear-gradient(#6aa7c8 0,#c9dfe6 45%,#3d6b4a 46%,#274a33);--ui:1}
+#pv .sc{position:absolute;inset:0;background:linear-gradient(135deg,transparent 40%,#0003 41% 60%,transparent 61%);transition:filter .2s}
+#pv .cross{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%)}
+#pv .sub{position:absolute;left:0;right:0;bottom:8px;text-align:center}
+#pv .sub span{padding:2px 8px;color:#fff}
+#pv .hp{position:absolute;left:8px;top:8px;width:70px;height:9px;background:#e0504c;transform-origin:0 0}
+#pv .mm{position:absolute;right:8px;top:8px;width:42px;height:42px;border-radius:50%;background:#12202a;border:2px solid #c79a52;transform-origin:100% 0}
+#pv .fps{position:absolute;right:8px;bottom:34px;font-size:11px;color:#9f9}
+aside p{margin:0;font-size:14px;color:var(--dim);font-weight:500}
+footer{grid-column:1/4;display:flex;gap:8px;padding:12px 18px;border-top:1px solid var(--edge);align-items:center}
+footer .sp{flex:1;color:var(--dim);font-size:14px}.dirty{color:var(--trim)}
+.btn{font:inherit;color:var(--text);background:#0a141a;border:1px solid var(--edge);padding:8px 16px;cursor:pointer}
+.btn:hover{border-color:var(--trim)}.btn.pri{background:var(--trim);color:#1a1307;border-color:var(--trim)}.btn:disabled{opacity:.4;cursor:default}
+#modal{position:fixed;inset:0;background:#000b;display:none;place-items:center}
+#modal.on{display:grid}#modal div{background:var(--panel);border:1px solid var(--trim);padding:22px;width:min(380px,92vw);text-align:center}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#070e13;border:1px solid var(--trim);padding:8px 16px;opacity:0;transition:.25s;pointer-events:none}
+#toast.on{opacity:1}
+@media(max-width:860px){#menu{grid-template-columns:1fr;grid-template-rows:auto auto 1fr auto}aside{display:none}header{grid-column:1}footer{grid-column:1;flex-wrap:wrap}nav{flex-direction:row;border-right:0;border-bottom:1px solid var(--edge)}nav button{border-left:0;border-bottom:3px solid transparent;padding:10px 12px}nav button.on{border-bottom-color:var(--trim)}.row{grid-template-columns:1fr}.ctl{justify-content:stretch}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="menu">
+  <header><span>Settings</span><small id="ver">Changes are applied when you press Apply</small></header>
+  <nav id="nav" role="tablist"></nav>
+  <main id="main"></main>
+  <aside>
+    <div id="pv"><div class="sc"></div><div class="hp"></div><div class="mm"></div><div class="fps">120 FPS</div><div class="cross"></div><div class="sub"><span>Hold the line. I will be right back.</span></div></div>
+    <p id="pvinfo"></p>
+    <p>Preview shows brightness, contrast, colorblind filter, crosshair, subtitles and HUD scale.</p>
+  </aside>
+  <footer>
+    <button class="btn" id="rtab">Reset tab</button><button class="btn" id="rall">Reset all</button>
+    <button class="btn" id="exp">Export</button><button class="btn" id="imp">Import</button>
+    <span class="sp" id="st"></span>
+    <button class="btn" id="rev">Revert</button><button class="btn pri" id="app">Apply</button>
+  </footer>
+</div>
+<div id="modal"><div><h3 style="margin:0 0 8px">Keep these display settings?</h3><p id="cd" style="color:var(--dim);margin:0 0 16px"></p><button class="btn pri" id="keep">Keep changes</button> <button class="btn" id="undo">Revert</button></div></div>
+<div id="toast"></div>
+
+<script>
+const R=['Off','On'];
+const GFX=['shadows','textures','aa','viewdist','ao','reflections','particles','rt','upscaler'];
+const PRESETS={Low:{shadows:'Low',textures:'Low',aa:'Off',viewdist:40,ao:false,reflections:'Off',particles:'Low',rt:false,upscaler:'FSR'},
+Medium:{shadows:'Medium',textures:'Medium',aa:'FXAA',viewdist:60,ao:false,reflections:'Low',particles:'Medium',rt:false,upscaler:'Off'},
+High:{shadows:'High',textures:'High',aa:'TAA',viewdist:80,ao:true,reflections:'High',particles:'High',rt:false,upscaler:'Off'},
+Ultra:{shadows:'Ultra',textures:'Ultra',aa:'MSAA 4x',viewdist:100,ao:true,reflections:'Ultra',particles:'Ultra',rt:true,upscaler:'DLSS'}};
+const Q=['Low','Medium','High','Ultra'];
+const sl=(k,l,min,max,d,u,tip,step)=>({k,l,t:'r',min,max,d,u:u||'',tip,step:step||1});
+const tg=(k,l,d,tip)=>({k,l,t:'b',d,tip});
+const se=(k,l,o,d,tip,disp)=>({k,l,t:'s',o,d,tip,disp});
+const ky=(k,l,d)=>({k,l,t:'k',d});
+const TABS=[
+{id:'video',n:'Video',items:[
+ {sec:'Display'},
+ se('res','Resolution',['1280x720','1600x900','1920x1080','2560x1440','3840x2160'],'1920x1080','',1),
+ se('win','Window mode',['Fullscreen','Borderless','Windowed'],'Borderless','',1),
+ se('mon','Monitor',['Monitor 1','Monitor 2'],'Monitor 1','',1),
+ tg('vsync','VSync',true,'Prevents screen tearing'),
+ se('fps','Frame cap',['30','60','120','144','240','Unlimited'],'60'),
+ sl('scale','Render scale',50,200,100,'%','Below 100 trades sharpness for speed'),
+ sl('fov','Field of view',60,120,90,'\u00b0'),
+ {sec:'Quality'},
+ se('preset','Quality preset',['Low','Medium','High','Ultra','Custom'],'High','Sets the options below'),
+ se('shadows','Shadows',Q,'High'),se('textures','Textures',Q,'High'),
+ se('aa','Anti-aliasing',['Off','FXAA','TAA','MSAA 4x'],'TAA'),
+ sl('viewdist','View distance',20,100,80,'%'),
+ tg('ao','Ambient occlusion',true),se('reflections','Reflections',['Off','Low','High','Ultra'],'High'),
+ se('particles','Particles',Q,'High'),tg('rt','Ray tracing',false,'Needs a compatible GPU'),
+ se('upscaler','Upscaler',['Off','DLSS','FSR','XeSS'],'Off'),tg('hdr','HDR',false),
+ {sec:'Image'},
+ sl('bright','Brightness',50,150,100,'%'),sl('contrast','Contrast',50,150,100,'%'),
+ {sec:'Effects and comfort'},
+ tg('mblur','Motion blur',false),sl('shake','Camera shake',0,100,50,'%'),sl('bob','Head bob',0,100,50,'%'),
+ tg('grain','Film grain',false),tg('chroma','Chromatic aberration',false),tg('dof','Depth of field',true),
+ {sec:'Low-poly and retro'},
+ sl('pixel','Pixelation',0,8,0,'x','0 turns it off'),tg('outline','Outline shader',false),tg('crt','CRT filter',false),tg('dither','Dithering',false)]},
+{id:'controls',n:'Controls',items:[
+ {sec:'Mouse and camera'},
+ sl('sensx','Sensitivity X',1,100,40),sl('sensy','Sensitivity Y',1,100,40),tg('invy','Invert Y axis',false),
+ tg('msmooth','Mouse smoothing',false),tg('maccel','Mouse acceleration',false),
+ {sec:'Gamepad'},
+ sl('dead','Stick dead zone',0,40,10,'%'),sl('trig','Trigger sensitivity',0,100,50,'%'),sl('vib','Vibration',0,100,70,'%'),
+ sl('aimassist','Aim assist',0,100,50,'%'),
+ se('layout','Button layout',['Default','Southpaw','Legacy','Custom'],'Default'),
+ {sec:'Actions'},
+ se('sprintm','Sprint',['Hold','Toggle'],'Hold'),se('crouchm','Crouch',['Hold','Toggle'],'Toggle'),se('aimm','Aim',['Hold','Toggle'],'Hold'),
+ {sec:'Key bindings (click, then press a key)'},
+ ky('k_fwd','Move forward','KeyW'),ky('k_back','Move backward','KeyS'),ky('k_left','Move left','KeyA'),ky('k_right','Move right','KeyD'),
+ ky('k_jump','Jump','Space'),ky('k_sprint','Sprint','ShiftLeft'),ky('k_crouch','Crouch','KeyC'),ky('k_use','Interact','KeyE'),
+ ky('k_reload','Reload','KeyR'),ky('k_inv','Inventory','KeyI'),ky('k_map','Map','KeyM'),ky('k_pause','Pause','Escape')]},
+{id:'audio',n:'Audio',items:[
+ {sec:'Volume'},
+ sl('v_master','Master',0,100,80,'%'),sl('v_music','Music',0,100,60,'%'),sl('v_sfx','Sound effects',0,100,80,'%'),
+ sl('v_voice','Voice and dialogue',0,100,90,'%'),sl('v_amb','Ambient',0,100,70,'%'),sl('v_ui','Interface',0,100,50,'%'),
+ {sec:'Output'},
+ se('out','Output mode',['Stereo','Headphones','5.1 Surround','7.1 Surround'],'Headphones'),
+ tg('spatial','Spatial audio',true),tg('night','Night mode (compressed range)',false),tg('bgmute','Mute when window is unfocused',true)]},
+{id:'game',n:'Gameplay',items:[
+ se('diff','Difficulty',['Story','Easy','Normal','Hard','Nightmare'],'Normal'),
+ se('autosave','Auto-save',['Off','Every 5 min','Every 10 min','On checkpoints'],'On checkpoints'),
+ tg('hints','Tutorial hints',true),sl('camdist','Camera distance',1,10,5,'',''),tg('autocenter','Auto-center camera',true),
+ tg('dmgnum','Floating damage numbers',true),tg('autopick','Auto-pickup loot',false),
+ {sec:'Crosshair'},
+ se('xstyle','Style',['Dot','Cross','Circle','Chevron'],'Cross'),sl('xsize','Size',4,40,16,'px'),
+ se('xcol','Color',['White','Green','Cyan','Red','Yellow'],'White'),
+ se('lang','Language',['English','Deutsch','Fran\u00e7ais','Espa\u00f1ol','\u65e5\u672c\u8a9e','\u4e2d\u6587'],'English')]},
+{id:'access',n:'Accessibility',items:[
+ {sec:'Subtitles'},
+ tg('subs','Subtitles',true),sl('subsize','Subtitle size',50,200,100,'%'),sl('subbg','Subtitle background',0,100,60,'%'),tg('subname','Show speaker names',true),
+ {sec:'Visibility'},
+ sl('uiscale','Interface scale',50,150,100,'%'),sl('textscale','Text size',80,200,100,'%'),tg('hicon','High-contrast interface',false),
+ se('cblind','Colorblind filter',['Off','Protanopia','Deuteranopia','Tritanopia'],'Off'),
+ {sec:'Input assistance'},
+ tg('holdalt','Replace button holds with taps',false),tg('qte','Auto-complete quick-time events',false),tg('tts','Read menus aloud (text-to-speech)',false)]},
+{id:'hud',n:'Interface',items:[
+ tg('h_mini','Minimap',true),tg('h_health','Health bar',true),tg('h_quest','Quest tracker',true),tg('h_dmgind','Damage direction indicators',true),
+ sl('hudop','HUD opacity',10,100,100,'%'),sl('hudscale','HUD scale',50,150,100,'%'),
+ tg('h_fps','Show FPS counter',false),tg('h_ping','Show ping',false)]}
+];
+
+const KEY='gameSettingsV1',ALL=TABS.flatMap(t=>t.items.filter(i=>i.k)),DEF={};ALL.forEach(i=>DEF[i.k]=i.d);
+const $=s=>document.querySelector(s);
+let saved,S,tab='video',listen=null,snap=null,timer=null;
+try{saved={...DEF,...JSON.parse(localStorage.getItem(KEY)||'{}')}}catch(e){saved={...DEF}}
+S={...saved};
+
+const kn=c=>c.replace(/^Key|^Digit/,'').replace('ShiftLeft','L-Shift').replace('Escape','Esc').replace('ArrowUp','\u2191').replace('ArrowDown','\u2193');
+function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(toast.h);toast.h=setTimeout(()=>t.classList.remove('on'),2200)}
+function dirty(){return ALL.some(i=>S[i.k]!==saved[i.k])}
+
+function nav(){
+ $('#nav').replaceChildren(...TABS.map(t=>{const b=document.createElement('button');b.textContent=t.n;b.role='tab';b.className=t.id===tab?'on':'';b.onclick=()=>{tab=t.id;nav();list()};return b}));
+}
+function row(i){
+ const r=document.createElement('div');r.className='row';
+ r.innerHTML=`<div class="l">${i.l}${i.tip?`<small>${i.tip}</small>`:''}</div><div class="ctl"></div>`;
+ const c=r.lastChild;
+ if(i.t==='r'){
+  const v=document.createElement('span');v.className='val';const inp=document.createElement('input');
+  Object.assign(inp,{type:'range',min:i.min,max:i.max,step:i.step,value:S[i.k]});inp.setAttribute('aria-label',i.l);
+  const sh=()=>v.textContent=S[i.k]+i.u;sh();
+  inp.oninput=()=>{S[i.k]=+inp.value;sh();if(GFX.includes(i.k))custom();preview();status()};
+  c.append(inp,v);
+ }else if(i.t==='b'){
+  const s=document.createElement('div');s.className='sw';s.tabIndex=0;s.role='switch';s.setAttribute('aria-label',i.l);s.setAttribute('aria-checked',S[i.k]);
+  const f=()=>{S[i.k]=!S[i.k];s.setAttribute('aria-checked',S[i.k]);if(GFX.includes(i.k))custom();preview();status()};
+  s.onclick=f;s.onkeydown=e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();f()}};c.append(s);
+ }else if(i.t==='s'){
+  const s=document.createElement('select');s.setAttribute('aria-label',i.l);
+  s.innerHTML=i.o.map(o=>`<option${o===S[i.k]?' selected':''}>${o}</option>`).join('');
+  s.onchange=()=>{S[i.k]=s.value;if(i.k==='preset'&&PRESETS[s.value]){Object.assign(S,PRESETS[s.value]);list()}else if(GFX.includes(i.k))custom();preview();status()};c.append(s);
+ }else{
+  const b=document.createElement('button');b.className='key';b.dataset.k=i.k;b.textContent=kn(S[i.k]);
+  b.onclick=()=>{listen=i.k;b.textContent='Press a key\u2026';b.classList.add('listen')};c.append(b);
+ }
+ return r;
+}
+function custom(){if(S.preset!=='Custom'){S.preset='Custom';const p=$('#main select');const t=TABS.find(x=>x.id==='video');if(tab==='video')list(true)}}
+function list(keep){
+ const m=$('#main'),y=m.scrollTop,t=TABS.find(x=>x.id===tab);
+ m.replaceChildren(...t.items.map(i=>{if(i.sec){const h=document.createElement('div');h.className='sec';h.textContent=i.sec;return h}return row(i)}));
+ m.scrollTop=keep?y:0;preview();status();
+}
+function status(){
+ const d=dirty();$('#st').innerHTML=d?'<span class="dirty">Unsaved changes</span>':'All changes saved';
+ $('#app').disabled=!d;$('#rev').disabled=!d;
+}
+function preview(){
+ const p=$('#pv'),cols={White:'#fff',Green:'#5f5',Cyan:'#5ef',Red:'#f55',Yellow:'#fd4'};
+ const cb={Off:'',Protanopia:' hue-rotate(-20deg) saturate(.7)',Deuteranopia:' hue-rotate(20deg) saturate(.7)',Tritanopia:' hue-rotate(160deg) saturate(.8)'}[S.cblind];
+ p.querySelector('.sc').style.filter=`brightness(${S.bright/100}) contrast(${S.contrast/100})${cb}`;
+ p.style.filter=cb?cb.trim():'none';
+ const x=p.querySelector('.cross'),c=cols[S.xcol],z=S.xsize;
+ x.style.cssText=`width:${z}px;height:${z}px;color:${c};`+({Dot:`background:${c};border-radius:50%;width:${z/3}px;height:${z/3}px`,Cross:`background:linear-gradient(${c},${c}) center/2px 100% no-repeat,linear-gradient(${c},${c}) center/100% 2px no-repeat`,Circle:`border:2px solid ${c};border-radius:50%`,Chevron:`border:solid ${c};border-width:2px 0 0 2px;transform:translate(-50%,-30%) rotate(45deg)`}[S.xstyle]);
+ const sb=p.querySelector('.sub');sb.style.display=S.subs?'block':'none';sb.style.fontSize=(13*S.subsize/100*S.textscale/100)+'px';
+ sb.firstChild.style.background=`rgba(0,0,0,${S.subbg/100})`;sb.firstChild.textContent=(S.subname?'Mara: ':'')+'Hold the line. I will be right back.';
+ const hs=S.hudscale/100*S.uiscale/100;
+ [['.hp',S.h_health],['.mm',S.h_mini],['.fps',S.h_fps]].forEach(([q,on])=>{const e=p.querySelector(q);e.style.display=on?'block':'none';e.style.opacity=S.hudop/100;e.style.transform=`scale(${hs})`});
+ p.querySelector('.hp').style.border=S.hicon?'2px solid #fff':'0';
+ $('#pvinfo').textContent=`FOV ${S.fov}\u00b0 \u00b7 ${S.res} \u00b7 ${S.win} \u00b7 ${S.fps} FPS cap \u00b7 Preset ${S.preset}`;
+}
+addEventListener('keydown',e=>{
+ if(!listen)return;e.preventDefault();
+ if(e.code==='Escape'&&listen!=='k_pause'){listen=null;list(true);return}
+ const other=ALL.find(i=>i.t==='k'&&i.k!==listen&&S[i.k]===e.code);
+ if(other){S[other.k]=S[listen];toast(`${kn(e.code)} was used by "${other.l}" - bindings swapped`)}
+ S[listen]=e.code;listen=null;list(true);
+},true);
+function save(){saved={...S};try{localStorage.setItem(KEY,JSON.stringify(saved))}catch(e){}status()}
+$('#app').onclick=()=>{
+ const disp=ALL.filter(i=>i.disp&&S[i.k]!==saved[i.k]).length;
+ if(!disp){save();toast('Settings applied');return}
+ snap={...saved};save();let t=15;$('#modal').classList.add('on');
+ const tick=()=>{$('#cd').textContent=`Reverting in ${t} seconds if you do nothing.`;if(t--<=0)undo()};tick();timer=setInterval(tick,1000);
+};
+function done(){clearInterval(timer);$('#modal').classList.remove('on')}
+function undo(){done();S={...snap};save();list(true);toast('Reverted to previous display settings')}
+$('#keep').onclick=()=>{done();toast('Display settings kept')};$('#undo').onclick=undo;
+$('#rev').onclick=()=>{S={...saved};list(true);toast('Unsaved changes discarded')};
+$('#rtab').onclick=()=>{TABS.find(t=>t.id===tab).items.forEach(i=>{if(i.k)S[i.k]=DEF[i.k]});list(true);toast('Tab reset - press Apply to keep it')};
+$('#rall').onclick=()=>{S={...DEF};list(true);toast('All settings reset - press Apply to keep them')};
+$('#exp').onclick=()=>{const t=JSON.stringify(S,null,2);try{navigator.clipboard.writeText(t);toast('Settings JSON copied to clipboard')}catch(e){prompt('Copy your settings',t)}};
+$('#imp').onclick=()=>{const t=prompt('Paste settings JSON');if(!t)return;try{const o=JSON.parse(t);ALL.forEach(i=>{if(i.k in o)S[i.k]=o[i.k]});list(true);toast('Imported - press Apply to keep it')}catch(e){toast('That is not valid settings JSON')}};
+nav();list();
+</script>
+</body>
+</html>

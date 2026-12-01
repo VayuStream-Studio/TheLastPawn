@@ -1,0 +1,614 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.UI;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.UI;
+using UnityEngine.EventSystems;
+using StarterAssets;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+using Unity.Cinemachine;
+using UnityEngine.SceneManagement;
+
+/// <summary>Runtime-generated ESC settings menu. No scene prefab wiring is required.</summary>
+[DefaultExecutionOrder(-500)]
+public class LastPawnSettingsMenu : MonoBehaviour
+{
+    private const string Pref = "LastPawn.Settings.";
+    private static LastPawnSettingsMenu instance;
+    private Canvas canvas;
+    private GameObject root, content;
+    private CanvasGroup menuCanvasGroup;
+    private Coroutine menuFadeRoutine;
+    private Text statusText;
+    private string activeTab = "Audio";
+    private bool paused;
+    private float previousTimeScale = 1f;
+    private readonly List<Behaviour> pausedBehaviours = new List<Behaviour>();
+    private readonly List<bool> priorEnabled = new List<bool>();
+    private Volume blurVolume;
+    private DepthOfField depthOfField;
+    private PlayerInput playerInput;
+    private PlayerInput overridesLoadedFor;
+    private Font uiFont;
+
+    private float master = 1f, sfx = 1f, music = 1f, sensitivityX = 1f, sensitivityY = 1f;
+    private float fov = 75f, shake = 1f;
+    private bool muted, shadows = true, invertY, fullscreen = true;
+    private int quality = 2;
+    private float defaultFov = 75f;
+    private float defaultMaster = 1f;
+    private bool defaultFullscreen = true;
+    private bool defaultShadows = true;
+    private int defaultQuality = 2;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+    private static void Bootstrap()
+    {
+        if (instance != null) return;
+        var go = new GameObject("Last Pawn Settings Menu");
+        instance = go.AddComponent<LastPawnSettingsMenu>();
+        DontDestroyOnLoad(go);
+    }
+
+    private void OnEnable()
+    {
+        SceneManager.sceneLoaded += OnSceneLoaded;
+    }
+
+    private void OnDisable()
+    {
+        SceneManager.sceneLoaded -= OnSceneLoaded;
+    }
+
+    private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+    {
+        FindPlayerInput();
+        ApplySettings();
+    }
+
+    private void Awake()
+    {
+        if (instance != null && instance != this) { Destroy(gameObject); return; }
+        instance = this;
+        CaptureDefaults();
+        LoadSettings();
+        BuildBlurVolume();
+        BuildCanvas();
+        root.SetActive(false);
+    }
+
+    private void Start()
+    {
+        FindPlayerInput();
+        ApplySettings();
+    }
+
+    private void Update()
+    {
+        if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
+        {
+            if (paused) Resume(); else Pause();
+        }
+        if (paused && playerInput == null) FindPlayerInput();
+    }
+
+    private void FindPlayerInput()
+    {
+        playerInput = FindObjectOfType<PlayerInput>();
+        if (playerInput != null && playerInput != overridesLoadedFor && playerInput.actions != null)
+        {
+            string saved = PlayerPrefs.GetString(Pref + "ActionOverrides", string.Empty);
+            if (!string.IsNullOrEmpty(saved))
+            {
+                try { playerInput.actions.LoadBindingOverridesFromJson(saved); }
+                catch (Exception ex) { Debug.LogWarning("Could not load saved input bindings: " + ex.Message); }
+            }
+            overridesLoadedFor = playerInput;
+        }
+    }
+
+    private void Pause()
+    {
+        if (paused) return;
+        paused = true;
+        previousTimeScale = Time.timeScale;
+        Time.timeScale = 0f;
+        AudioListener.pause = true;
+        root.SetActive(true);
+        if (menuCanvasGroup != null) { menuCanvasGroup.interactable = true; menuCanvasGroup.blocksRaycasts = true; }
+        AnimateMenu(1f, false);
+        Camera activeCamera = Camera.main;
+        if (activeCamera != null)
+        {
+            UniversalAdditionalCameraData cameraData = activeCamera.GetComponent<UniversalAdditionalCameraData>();
+            if (cameraData != null) cameraData.renderPostProcessing = true;
+        }
+        Cursor.visible = true;
+        Cursor.lockState = CursorLockMode.None;
+        FindPlayerInput();
+        PausePlayerBehaviours();
+        ShowTab(activeTab);
+    }
+
+
+    private void QuitGame()
+    {
+        Time.timeScale = 1f;
+        AudioListener.pause = false;
+        Cursor.visible = true;
+        Cursor.lockState = CursorLockMode.None;
+#if UNITY_EDITOR
+        UnityEditor.EditorApplication.isPlaying = false;
+#else
+        Application.Quit();
+#endif
+    }
+
+    private void Resume()
+    {
+        if (!paused) return;
+        paused = false;
+        Time.timeScale = previousTimeScale <= 0f ? 1f : previousTimeScale;
+        AudioListener.pause = false;
+        if (menuCanvasGroup != null) { menuCanvasGroup.interactable = false; menuCanvasGroup.blocksRaycasts = false; }
+        AnimateMenu(0f, true);
+        for (int i = 0; i < pausedBehaviours.Count; i++)
+            if (pausedBehaviours[i] != null) pausedBehaviours[i].enabled = priorEnabled[i];
+        pausedBehaviours.Clear(); priorEnabled.Clear();
+        Cursor.visible = false;
+        Cursor.lockState = CursorLockMode.Locked;
+    }
+
+
+    private void AnimateMenu(float targetAlpha, bool hideWhenFinished)
+    {
+        if (menuFadeRoutine != null) StopCoroutine(menuFadeRoutine);
+        menuFadeRoutine = StartCoroutine(MenuFadeRoutine(targetAlpha, hideWhenFinished));
+    }
+
+    private IEnumerator MenuFadeRoutine(float targetAlpha, bool hideWhenFinished)
+    {
+        float startAlpha = menuCanvasGroup != null ? menuCanvasGroup.alpha : targetAlpha;
+        float elapsed = 0f;
+        const float duration = 0.18f;
+        while (elapsed < duration)
+        {
+            elapsed += Time.unscaledDeltaTime;
+            float t = Mathf.Clamp01(elapsed / duration);
+            float eased = t * t * (3f - 2f * t);
+            float alpha = Mathf.Lerp(startAlpha, targetAlpha, eased);
+            if (menuCanvasGroup != null) menuCanvasGroup.alpha = alpha;
+            if (blurVolume != null) blurVolume.weight = alpha;
+            yield return null;
+        }
+        if (menuCanvasGroup != null) menuCanvasGroup.alpha = targetAlpha;
+        if (blurVolume != null) blurVolume.weight = targetAlpha;
+        menuFadeRoutine = null;
+        if (hideWhenFinished && !paused && root != null) root.SetActive(false);
+    }
+
+    private void PausePlayerBehaviours()
+    {
+        StarterAssetsInputs starterInputs = FindObjectOfType<StarterAssetsInputs>();
+        if (starterInputs != null)
+        {
+            starterInputs.move = Vector2.zero;
+            starterInputs.look = Vector2.zero;
+            starterInputs.jump = false;
+            starterInputs.sprint = false;
+        }
+        pausedBehaviours.Clear(); priorEnabled.Clear();
+        Type[] types = {
+            typeof(FirstPersonController), typeof(PlayerInput), typeof(PlayerSword), typeof(PlayerDodge),
+            typeof(PlayerInteractionPrompt), typeof(InteractiveDungeonMap), typeof(PlayerStaminaDash),
+            typeof(PlayerDefeatFallSequence), typeof(RookBossController),
+            typeof(RookAdvancedBossMoves), typeof(RookSwordCombat), typeof(RookTendrils),
+            typeof(CameraHeadBob), typeof(CameraShake), typeof(BossHealthBarDefeatFade),
+            typeof(RookFirstAttackDodgeHint)
+        };
+        HashSet<Behaviour> seen = new HashSet<Behaviour>();
+        for (int t = 0; t < types.Length; t++)
+        {
+            UnityEngine.Object[] found = FindObjectsOfType(types[t], true);
+            for (int i = 0; i < found.Length; i++)
+            {
+                Behaviour behaviour = found[i] as Behaviour;
+                if (behaviour == null || !seen.Add(behaviour)) continue;
+                pausedBehaviours.Add(behaviour);
+                priorEnabled.Add(behaviour.enabled);
+                behaviour.enabled = false;
+            }
+        }
+    }
+
+    private void OnDestroy()
+    {
+        if (paused) { Time.timeScale = previousTimeScale <= 0f ? 1f : previousTimeScale; AudioListener.pause = false; }
+        if (instance == this) instance = null;
+    }
+
+
+    private void CaptureDefaults()
+    {
+        defaultMaster = AudioListener.volume;
+        defaultFullscreen = Screen.fullScreen;
+        defaultShadows = QualitySettings.shadows != ShadowQuality.Disable;
+        string[] names = QualitySettings.names;
+        int activeQuality = Mathf.Clamp(QualitySettings.GetQualityLevel(), 0, Mathf.Max(0, names.Length - 1));
+        if (names.Length > 0)
+        {
+            string activeName = names[activeQuality].ToLowerInvariant();
+            defaultQuality = activeName.Contains("low") ? 0 : activeName.Contains("medium") ? 1 : 2;
+        }
+        CinemachineCamera[] virtualCameras = FindObjectsOfType<CinemachineCamera>();
+        if (virtualCameras.Length > 0) defaultFov = virtualCameras[0].Lens.FieldOfView;
+        else if (Camera.main != null) defaultFov = Camera.main.fieldOfView;
+    }
+
+    private void LoadSettings()
+    {
+        master = PlayerPrefs.GetFloat(Pref + "Master", defaultMaster);
+        sfx = PlayerPrefs.GetFloat(Pref + "SFX", 1f);
+        music = PlayerPrefs.GetFloat(Pref + "Music", 1f);
+        muted = PlayerPrefs.GetInt(Pref + "Muted", 0) == 1;
+        quality = PlayerPrefs.GetInt(Pref + "Quality", defaultQuality);
+        shadows = PlayerPrefs.GetInt(Pref + "Shadows", defaultShadows ? 1 : 0) == 1;
+        shake = PlayerPrefs.GetFloat(Pref + "Shake", 1f);
+        fov = PlayerPrefs.GetFloat(Pref + "FOV", defaultFov);
+        fullscreen = PlayerPrefs.GetInt(Pref + "Fullscreen", defaultFullscreen ? 1 : 0) == 1;
+        sensitivityX = PlayerPrefs.GetFloat(Pref + "SensX", 1f);
+        sensitivityY = PlayerPrefs.GetFloat(Pref + "SensY", 1f);
+        invertY = PlayerPrefs.GetInt(Pref + "InvertY", 0) == 1;
+        ApplySettings();
+    }
+
+    private void SaveSettings()
+    {
+        PlayerPrefs.SetFloat(Pref + "Master", master); PlayerPrefs.SetFloat(Pref + "SFX", sfx);
+        PlayerPrefs.SetFloat(Pref + "Music", music); PlayerPrefs.SetInt(Pref + "Muted", muted ? 1 : 0);
+        PlayerPrefs.SetInt(Pref + "Quality", quality); PlayerPrefs.SetInt(Pref + "Shadows", shadows ? 1 : 0);
+        PlayerPrefs.SetFloat(Pref + "Shake", shake); PlayerPrefs.SetFloat(Pref + "FOV", fov);
+        PlayerPrefs.SetInt(Pref + "Fullscreen", fullscreen ? 1 : 0);
+        PlayerPrefs.SetFloat(Pref + "SensX", sensitivityX); PlayerPrefs.SetFloat(Pref + "SensY", sensitivityY);
+        PlayerPrefs.SetInt(Pref + "InvertY", invertY ? 1 : 0); PlayerPrefs.Save();
+    }
+
+    private void ApplySettings()
+    {
+        AudioListener.volume = muted ? 0f : master;
+        ApplyQualityPreset();
+        QualitySettings.shadows = shadows ? ShadowQuality.All : ShadowQuality.Disable;
+        Screen.fullScreen = fullscreen;
+        Camera cam = Camera.main;
+        if (cam != null) cam.fieldOfView = fov;
+        CinemachineCamera[] virtualCameras = FindObjectsOfType<CinemachineCamera>();
+        for (int i = 0; i < virtualCameras.Length; i++)
+        {
+            LensSettings lens = virtualCameras[i].Lens;
+            lens.FieldOfView = fov;
+            virtualCameras[i].Lens = lens;
+        }
+        LastPawnAudioDirector.SfxVolume = sfx;
+        LastPawnAudioDirector.MusicVolume = music;
+        LastPawnAudioDirector.ApplyMusicVolume();
+        LastPawnAudioDirector.CameraShakeMultiplier = shake;
+        LastPawnCameraSettings.SensitivityX = Mathf.Clamp(sensitivityX, 0.1f, 5f);
+        LastPawnCameraSettings.SensitivityY = Mathf.Clamp(sensitivityY, 0.1f, 5f);
+        LastPawnCameraSettings.InvertY = invertY;
+    }
+
+
+    private void ApplyQualityPreset()
+    {
+        string[] names = QualitySettings.names;
+        if (names == null || names.Length == 0) return;
+        string wanted = quality == 0 ? "low" : quality == 1 ? "medium" : "high";
+        int selected = Mathf.Clamp(quality, 0, names.Length - 1);
+        for (int i = 0; i < names.Length; i++)
+        {
+            if (names[i].ToLowerInvariant().Contains(wanted)) { selected = i; break; }
+        }
+        QualitySettings.SetQualityLevel(selected, true);
+    }
+
+    private void ResetDefaults()
+    {
+        PlayerPrefs.DeleteKey(Pref + "Master"); PlayerPrefs.DeleteKey(Pref + "SFX");
+        PlayerPrefs.DeleteKey(Pref + "Music"); PlayerPrefs.DeleteKey(Pref + "Muted");
+        PlayerPrefs.DeleteKey(Pref + "Quality"); PlayerPrefs.DeleteKey(Pref + "Shadows");
+        PlayerPrefs.DeleteKey(Pref + "Shake"); PlayerPrefs.DeleteKey(Pref + "FOV");
+        PlayerPrefs.DeleteKey(Pref + "Fullscreen"); PlayerPrefs.DeleteKey(Pref + "SensX");
+        PlayerPrefs.DeleteKey(Pref + "SensY"); PlayerPrefs.DeleteKey(Pref + "InvertY");
+        master = defaultMaster; sfx = music = 1f; muted = false; quality = defaultQuality; shadows = defaultShadows;
+        shake = 1f; fov = defaultFov; fullscreen = defaultFullscreen; sensitivityX = sensitivityY = 1f; invertY = false;
+        LastPawnInputBindings.ResetCustomDefaults();
+        if (playerInput == null) FindPlayerInput();
+        if (playerInput != null && playerInput.actions != null)
+        {
+            playerInput.actions.RemoveAllBindingOverrides();
+            PlayerPrefs.DeleteKey(Pref + "ActionOverrides");
+        }
+        SaveSettings(); ApplySettings(); ShowTab("Keybinds");
+    }
+
+    private void BuildBlurVolume()
+    {
+        GameObject volumeObject = new GameObject("Last Pawn Pause Blur Volume");
+        DontDestroyOnLoad(volumeObject);
+        blurVolume = volumeObject.AddComponent<Volume>();
+        blurVolume.isGlobal = true; blurVolume.priority = 1000f; blurVolume.weight = 0f;
+        VolumeProfile profile = ScriptableObject.CreateInstance<VolumeProfile>();
+        depthOfField = profile.Add<DepthOfField>(true);
+        depthOfField.active = true; depthOfField.mode.Override(DepthOfFieldMode.Gaussian);
+        depthOfField.gaussianStart.Override(0f); depthOfField.gaussianEnd.Override(1f);
+        depthOfField.gaussianMaxRadius.Override(1f);
+        depthOfField.highQualitySampling.Override(true);
+        blurVolume.sharedProfile = profile;
+        Camera cam = Camera.main;
+        if (cam != null)
+        {
+            UniversalAdditionalCameraData data = cam.GetComponent<UniversalAdditionalCameraData>();
+            if (data != null) data.renderPostProcessing = true;
+        }
+    }
+
+    private void BuildCanvas()
+    {
+        uiFont = Resources.GetBuiltinResource<Font>("Arial.ttf");
+        if (EventSystem.current == null)
+        {
+            GameObject eventSystemObject = new GameObject("Last Pawn UI Event System", typeof(EventSystem), typeof(InputSystemUIInputModule));
+            DontDestroyOnLoad(eventSystemObject);
+        }
+        else if (EventSystem.current.currentInputModule == null)
+        {
+            EventSystem.current.gameObject.AddComponent<InputSystemUIInputModule>();
+        }
+        GameObject canvasObject = new GameObject("Last Pawn Settings Canvas", typeof(Canvas), typeof(CanvasScaler), typeof(GraphicRaycaster));
+        DontDestroyOnLoad(canvasObject);
+        canvas = canvasObject.GetComponent<Canvas>(); canvas.renderMode = RenderMode.ScreenSpaceOverlay; canvas.sortingOrder = 5000;
+        CanvasScaler scaler = canvasObject.GetComponent<CanvasScaler>(); scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize; scaler.referenceResolution = new Vector2(1920, 1080); scaler.matchWidthOrHeight = 0.5f;
+        root = new GameObject("Pause Root", typeof(RectTransform)); root.transform.SetParent(canvas.transform, false);
+        Stretch(root.GetComponent<RectTransform>());
+        Image shade = root.AddComponent<Image>(); shade.color = new Color(0.015f, 0.025f, 0.045f, 0.62f);
+        menuCanvasGroup = root.AddComponent<CanvasGroup>(); menuCanvasGroup.alpha = 0f; menuCanvasGroup.interactable = false; menuCanvasGroup.blocksRaycasts = false;
+        GameObject panel = MakePanel(root.transform, "Glass Settings Panel", new Color(0.035f, 0.055f, 0.085f, 0.84f));
+        RectTransform panelRect = panel.GetComponent<RectTransform>(); panelRect.anchorMin = new Vector2(0.1f, 0.08f); panelRect.anchorMax = new Vector2(0.9f, 0.92f); panelRect.offsetMin = Vector2.zero; panelRect.offsetMax = Vector2.zero;
+        VerticalLayoutGroup layout = panel.AddComponent<VerticalLayoutGroup>(); layout.padding = new RectOffset(34, 34, 24, 26); layout.spacing = 16; layout.childControlHeight = false; layout.childForceExpandHeight = false; layout.childControlWidth = true; layout.childForceExpandWidth = true;
+        Text title = MakeText(panel.transform, "THE LAST PAWN   /   SYSTEM", 27, TextAnchor.MiddleLeft, new Color(0.83f, 0.91f, 1f)); title.rectTransform.sizeDelta = new Vector2(0, 46);
+        Text subtitle = MakeText(panel.transform, "SETTINGS  •  CONFIGURE YOUR EXPERIENCE", 12, TextAnchor.MiddleLeft, new Color(0.42f, 0.64f, 0.82f)); subtitle.rectTransform.sizeDelta = new Vector2(0, 22);
+        GameObject tabBar = new GameObject("Tabs", typeof(RectTransform), typeof(HorizontalLayoutGroup)); tabBar.transform.SetParent(panel.transform, false);
+        HorizontalLayoutGroup tabs = tabBar.GetComponent<HorizontalLayoutGroup>(); tabs.spacing = 8; tabs.childControlWidth = true; tabs.childForceExpandWidth = true; tabs.childControlHeight = false; tabs.childForceExpandHeight = false;
+        tabBar.GetComponent<RectTransform>().sizeDelta = new Vector2(0, 44);
+        string[] tabNames = { "Audio", "Video", "Controls", "Keybinds" };
+        for (int i = 0; i < tabNames.Length; i++) { string tab = tabNames[i]; MakeButton(tabBar.transform, tab.ToUpperInvariant(), () => ShowTab(tab), new Vector2(0, 42)); }
+        GameObject scrollObject = new GameObject("Settings Scroll", typeof(RectTransform), typeof(ScrollRect), typeof(Image)); scrollObject.transform.SetParent(panel.transform, false);
+        scrollObject.GetComponent<Image>().color = new Color(0.02f, 0.035f, 0.06f, 0.4f);
+        LayoutElement scrollLayout = scrollObject.AddComponent<LayoutElement>(); scrollLayout.flexibleHeight = 1f;
+        GameObject viewport = new GameObject("Viewport", typeof(RectTransform), typeof(Image), typeof(Mask)); viewport.transform.SetParent(scrollObject.transform, false); Stretch(viewport.GetComponent<RectTransform>()); viewport.GetComponent<Image>().color = new Color(1, 1, 1, 0.02f); viewport.GetComponent<Mask>().showMaskGraphic = false;
+        content = new GameObject("Content", typeof(RectTransform), typeof(VerticalLayoutGroup), typeof(ContentSizeFitter)); content.transform.SetParent(viewport.transform, false);
+        RectTransform contentRect = content.GetComponent<RectTransform>(); contentRect.anchorMin = new Vector2(0, 1); contentRect.anchorMax = new Vector2(1, 1); contentRect.pivot = new Vector2(0.5f, 1); contentRect.offsetMin = Vector2.zero; contentRect.offsetMax = Vector2.zero;
+        VerticalLayoutGroup contentLayout = content.GetComponent<VerticalLayoutGroup>(); contentLayout.padding = new RectOffset(20, 20, 16, 16); contentLayout.spacing = 10; contentLayout.childControlHeight = false; contentLayout.childForceExpandHeight = false; contentLayout.childControlWidth = true; contentLayout.childForceExpandWidth = true;
+        content.GetComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        ScrollRect scroll = scrollObject.GetComponent<ScrollRect>(); scroll.viewport = viewport.GetComponent<RectTransform>(); scroll.content = contentRect; scroll.horizontal = false; scroll.vertical = true;
+        GameObject footer = new GameObject("Footer", typeof(RectTransform), typeof(HorizontalLayoutGroup)); footer.transform.SetParent(panel.transform, false);
+        HorizontalLayoutGroup footerLayout = footer.GetComponent<HorizontalLayoutGroup>(); footerLayout.spacing = 10; footerLayout.childControlHeight = false; footerLayout.childForceExpandWidth = true; footerLayout.childControlWidth = true;
+        footer.GetComponent<RectTransform>().sizeDelta = new Vector2(0, 48);
+        MakeButton(footer.transform, "RESET TO DEFAULTS", ResetDefaults, new Vector2(0, 44));
+        MakeButton(footer.transform, "QUIT", QuitGame, new Vector2(0, 44));
+        MakeButton(footer.transform, "RESUME  [ESC]", Resume, new Vector2(0, 44));
+        statusText = MakeText(footer.transform, "ESC TO RESUME", 10, TextAnchor.MiddleCenter, new Color(0.48f, 0.66f, 0.78f));
+        LayoutElement statusLayout = statusText.gameObject.AddComponent<LayoutElement>(); statusLayout.minHeight = 44f; statusLayout.preferredHeight = 44f;
+    }
+
+    private void ShowTab(string tab)
+    {
+        activeTab = tab;
+        if (content == null) return;
+        for (int i = content.transform.childCount - 1; i >= 0; i--) Destroy(content.transform.GetChild(i).gameObject);
+        if (tab == "Audio")
+        {
+            AddSlider("MASTER VOLUME", master, 0f, 1f, v => { master = v; SaveSettings(); ApplySettings(); }, "Overall game volume");
+            AddSlider("SOUND EFFECTS", sfx, 0f, 1f, v => { sfx = v; SaveSettings(); ApplySettings(); }, "Combat, footsteps and interaction sounds");
+            AddSlider("MUSIC / AMBIENCE", music, 0f, 1f, v => { music = v; SaveSettings(); ApplySettings(); }, "Music and ambience (looping audio sources)");
+            AddToggle("MUTE ALL AUDIO", muted, v => { muted = v; SaveSettings(); ApplySettings(); });
+        }
+        else if (tab == "Video")
+        {
+            AddDropdown("QUALITY PRESET", new[] { "LOW", "MEDIUM", "HIGH" }, quality, v => { quality = v; SaveSettings(); ApplySettings(); });
+            AddToggle("SHADOWS", shadows, v => { shadows = v; SaveSettings(); ApplySettings(); });
+            AddSlider("FIELD OF VIEW", fov, 40f, 110f, v => { fov = v; SaveSettings(); ApplySettings(); }, "First-person camera field of view");
+            AddSlider("CAMERA SHAKE INTENSITY", shake, 0f, 2f, v => { shake = v; SaveSettings(); ApplySettings(); }, "Set to zero to disable shake");
+            AddToggle("FULLSCREEN", fullscreen, v => { fullscreen = v; SaveSettings(); ApplySettings(); });
+        }
+        else if (tab == "Controls")
+        {
+            AddSlider("MOUSE SENSITIVITY  X", sensitivityX, 0.1f, 3f, v => { sensitivityX = v; SaveSettings(); ApplySettings(); }, "Horizontal look speed");
+            AddSlider("MOUSE SENSITIVITY  Y", sensitivityY, 0.1f, 3f, v => { sensitivityY = v; SaveSettings(); ApplySettings(); }, "Vertical look speed");
+            AddToggle("INVERT Y-AXIS", invertY, v => { invertY = v; SaveSettings(); ApplySettings(); });
+        }
+        else ShowKeybinds();
+    }
+
+    private void ShowKeybinds()
+    {
+        AddInfo("MOVEMENT", "Move Up / Down / Left / Right, Jump and Sprint use the Starter Assets Input System map.");
+        FindPlayerInput();
+        InputActionAsset asset = playerInput != null ? playerInput.actions : null;
+        InputAction move = asset != null ? asset.FindAction("Move", false) : null;
+        if (move != null)
+        {
+            string[] dirs = { "up", "down", "left", "right" };
+            string[] labels = { "MOVE FORWARD", "MOVE BACKWARD", "MOVE LEFT", "MOVE RIGHT" };
+            string[] alternateLabels = { "ALTERNATE MOVE FORWARD", "ALTERNATE MOVE BACKWARD", "ALTERNATE MOVE LEFT", "ALTERNATE MOVE RIGHT" };
+            for (int d = 0; d < dirs.Length; d++)
+            {
+                int index = FindCompositePart(move, dirs[d], 0);
+                if (index >= 0) AddActionBinding(labels[d], move, index);
+                int alternateIndex = FindCompositePart(move, dirs[d], 1);
+                if (alternateIndex >= 0) AddActionBinding(alternateLabels[d], move, alternateIndex);
+            }
+            InputAction jump = asset.FindAction("Jump", false); if (jump != null && jump.bindings.Count > 0) AddActionBinding("JUMP", jump, 0);
+            InputAction sprint = asset.FindAction("Sprint", false); if (sprint != null && sprint.bindings.Count > 0) AddActionBinding("SPRINT", sprint, 0);
+        }
+        else AddInfo("MOVEMENT", "Player Input was not found. Open the gameplay scene to edit movement bindings.");
+        AddCustomBinding("ATTACK", "Attack"); AddCustomBinding("DODGE", "Dodge"); AddCustomBinding("DASH", "Dash"); AddCustomBinding("INTERACT", "Interact"); AddCustomBinding("DUNGEON MAP", "Map");
+        AddInfo("NOTE", "Rebinding applies immediately. Interaction and dodge can share a key; nearby interactables take priority.");
+    }
+
+    private int FindCompositePart(InputAction action, string part, int occurrence)
+    {
+        int found = 0;
+        for (int i = 0; i < action.bindings.Count; i++)
+        {
+            if (!action.bindings[i].isPartOfComposite || !string.Equals(action.bindings[i].name, part, StringComparison.OrdinalIgnoreCase)) continue;
+            if (found == occurrence) return i;
+            found++;
+        }
+        return -1;
+    }
+
+    private void AddActionBinding(string label, InputAction action, int index)
+    {
+        string display = action.GetBindingDisplayString(index);
+        AddBindingRow(label, display, done =>
+        {
+            action.Disable();
+            var op = action.PerformInteractiveRebinding(index).WithExpectedControlType("Button").WithControlsHavingToMatchPath("<Keyboard>")
+                .WithCancelingThrough("<Keyboard>/escape")
+                .OnComplete(o => { o.Dispose(); action.Enable(); SaveActionOverrides(); done(action.GetBindingDisplayString(index)); })
+                .OnCancel(o => { o.Dispose(); action.Enable(); done(action.GetBindingDisplayString(index)); });
+            op.Start();
+        });
+    }
+
+    private void SaveActionOverrides()
+    {
+        if (playerInput == null) FindPlayerInput();
+        if (playerInput != null && playerInput.actions != null)
+        { PlayerPrefs.SetString(Pref + "ActionOverrides", playerInput.actions.SaveBindingOverridesAsJson()); PlayerPrefs.Save(); }
+    }
+
+    private void AddCustomBinding(string label, string actionName)
+    {
+        AddBindingRow(label, LastPawnInputBindings.GetDisplayName(actionName), done => LastPawnInputBindings.BeginRebind(actionName, done));
+    }
+
+    private void AddSlider(string label, float value, float min, float max, Action<float> changed, string hint)
+    {
+        GameObject row = MakeRow(label, hint, 76);
+        Slider slider = MakeSlider(row.transform, value, min, max, changed);
+        RectTransform r = slider.GetComponent<RectTransform>(); r.anchorMin = new Vector2(0.52f, 0.14f); r.anchorMax = new Vector2(0.97f, 0.86f); r.offsetMin = Vector2.zero; r.offsetMax = Vector2.zero;
+    }
+
+    private void AddToggle(string label, bool value, Action<bool> changed)
+    {
+        GameObject row = MakeRow(label, string.Empty, 56);
+        Toggle toggle = MakeToggle(row.transform, value, changed);
+        RectTransform r = toggle.GetComponent<RectTransform>(); r.anchorMin = new Vector2(0.84f, 0.1f); r.anchorMax = new Vector2(0.97f, 0.9f); r.offsetMin = Vector2.zero; r.offsetMax = Vector2.zero;
+    }
+
+    private void AddDropdown(string label, string[] options, int value, Action<int> changed)
+    {
+        GameObject row = MakeRow(label, "Choose a performance preset", 64);
+        int current = Mathf.Clamp(value, 0, options.Length - 1);
+        Text display = null;
+        Button button = MakeButton(row.transform, options[current], () =>
+        {
+            current = (current + 1) % options.Length;
+            if (display != null) display.text = options[current];
+            changed(current);
+        }, new Vector2(210, 42));
+        display = button.GetComponentInChildren<Text>();
+        RectTransform r = button.GetComponent<RectTransform>(); r.anchorMin = new Vector2(0.72f, 0.1f); r.anchorMax = new Vector2(0.98f, 0.9f); r.offsetMin = Vector2.zero; r.offsetMax = Vector2.zero;
+    }
+
+    private void AddBindingRow(string label, string binding, Action<Action<string>> begin)
+    {
+        GameObject row = MakeRow(label, "Click the key to rebind", 58);
+        Text buttonLabel = null;
+        Button button = MakeButton(row.transform, binding, () => { SetStatus("PRESS A NEW KEY OR BUTTON…"); begin(value => { if (buttonLabel != null) buttonLabel.text = value; SetStatus("BINDING SAVED"); }); }, new Vector2(210, 42));
+        buttonLabel = button.GetComponentInChildren<Text>(); RectTransform r = button.GetComponent<RectTransform>(); r.anchorMin = new Vector2(0.72f, 0.1f); r.anchorMax = new Vector2(0.98f, 0.9f); r.offsetMin = Vector2.zero; r.offsetMax = Vector2.zero;
+    }
+
+    private void AddInfo(string title, string body)
+    {
+        GameObject row = MakeRow(title, body, 64);
+    }
+
+    private GameObject MakeRow(string label, string hint, float height)
+    {
+        GameObject row = new GameObject(label + " Row", typeof(RectTransform), typeof(Image)); row.transform.SetParent(content.transform, false); row.GetComponent<Image>().color = new Color(0.09f, 0.13f, 0.19f, 0.78f);
+        LayoutElement le = row.AddComponent<LayoutElement>(); le.minHeight = height; le.preferredHeight = height;
+        Text title = MakeText(row.transform, label, 15, TextAnchor.MiddleLeft, new Color(0.88f, 0.93f, 1f)); title.rectTransform.anchorMin = new Vector2(0.025f, hint.Length > 0 ? 0.48f : 0.05f); title.rectTransform.anchorMax = new Vector2(0.68f, 0.95f); title.rectTransform.offsetMin = Vector2.zero; title.rectTransform.offsetMax = Vector2.zero;
+        if (!string.IsNullOrEmpty(hint)) { Text sub = MakeText(row.transform, hint, 11, TextAnchor.MiddleLeft, new Color(0.48f, 0.61f, 0.74f)); sub.rectTransform.anchorMin = new Vector2(0.025f, 0.05f); sub.rectTransform.anchorMax = new Vector2(0.68f, 0.52f); sub.rectTransform.offsetMin = Vector2.zero; sub.rectTransform.offsetMax = Vector2.zero; }
+        return row;
+    }
+
+    private void SetStatus(string value) { if (statusText != null) statusText.text = value; }
+
+    private GameObject MakePanel(Transform parent, string name, Color color)
+    {
+        GameObject go = new GameObject(name, typeof(RectTransform), typeof(Image)); go.transform.SetParent(parent, false); go.GetComponent<Image>().color = color; return go;
+    }
+
+    private Text MakeText(Transform parent, string value, int size, TextAnchor anchor, Color color)
+    {
+        GameObject go = new GameObject("Text", typeof(RectTransform), typeof(Text)); go.transform.SetParent(parent, false);
+        Text text = go.GetComponent<Text>(); text.font = uiFont; text.text = value; text.fontSize = size; text.alignment = anchor; text.color = color; text.raycastTarget = false; text.horizontalOverflow = HorizontalWrapMode.Wrap; text.verticalOverflow = VerticalWrapMode.Overflow;
+        RectTransform r = text.rectTransform; r.anchorMin = Vector2.zero; r.anchorMax = Vector2.one; r.offsetMin = new Vector2(10, 2); r.offsetMax = new Vector2(-10, -2); return text;
+    }
+
+    private Button MakeButton(Transform parent, string label, Action click, Vector2 size)
+    {
+        GameObject go = new GameObject(label + " Button", typeof(RectTransform), typeof(Image), typeof(Button)); go.transform.SetParent(parent, false);
+        Image image = go.GetComponent<Image>(); image.color = new Color(0.12f, 0.25f, 0.36f, 0.96f);
+        Button button = go.GetComponent<Button>(); button.targetGraphic = image; button.onClick.AddListener(() => click());
+        ColorBlock colors = button.colors;
+        colors.normalColor = new Color(0.12f, 0.25f, 0.36f, 0.96f);
+        colors.highlightedColor = new Color(0.2f, 0.4f, 0.55f, 1f);
+        colors.pressedColor = new Color(0.07f, 0.16f, 0.24f, 1f);
+        colors.selectedColor = colors.highlightedColor;
+        button.colors = colors;
+        LayoutElement le = go.AddComponent<LayoutElement>(); le.minHeight = size.y; le.preferredHeight = size.y; if (size.x > 0) le.preferredWidth = size.x;
+        MakeText(go.transform, label, 13, TextAnchor.MiddleCenter, new Color(0.88f, 0.95f, 1f)); return button;
+    }
+
+    private Slider MakeSlider(Transform parent, float value, float min, float max, Action<float> changed)
+    {
+        GameObject go = new GameObject("Slider", typeof(RectTransform), typeof(Slider)); go.transform.SetParent(parent, false);
+        GameObject track = new GameObject("Track", typeof(RectTransform), typeof(Image)); track.transform.SetParent(go.transform, false); track.GetComponent<Image>().color = new Color(0.13f, 0.2f, 0.28f);
+        RectTransform tr = track.GetComponent<RectTransform>(); tr.anchorMin = new Vector2(0, 0.35f); tr.anchorMax = new Vector2(1, 0.65f); tr.offsetMin = Vector2.zero; tr.offsetMax = Vector2.zero;
+        GameObject fill = new GameObject("Fill", typeof(RectTransform), typeof(Image)); fill.transform.SetParent(track.transform, false); fill.GetComponent<Image>().color = new Color(0.24f, 0.68f, 0.82f);
+        RectTransform fr = fill.GetComponent<RectTransform>(); fr.anchorMin = Vector2.zero; fr.anchorMax = new Vector2.one; fr.offsetMin = Vector2.zero; fr.offsetMax = Vector2.zero;
+        GameObject handle = new GameObject("Handle", typeof(RectTransform), typeof(Image)); handle.transform.SetParent(go.transform, false); handle.GetComponent<Image>().color = Color.white;
+        RectTransform hr = handle.GetComponent<RectTransform>(); hr.sizeDelta = new Vector2(18, 26);
+        Slider slider = go.GetComponent<Slider>(); slider.minValue = min; slider.maxValue = max; slider.fillRect = fr; slider.handleRect = hr; slider.targetGraphic = handle.GetComponent<Image>(); slider.value = value; slider.onValueChanged.AddListener(v => changed(v));
+        return slider;
+    }
+
+    private Toggle MakeToggle(Transform parent, bool value, Action<bool> changed)
+    {
+        GameObject go = new GameObject("Toggle", typeof(RectTransform), typeof(Image), typeof(Toggle)); go.transform.SetParent(parent, false); go.GetComponent<Image>().color = new Color(0.13f, 0.2f, 0.28f);
+        GameObject mark = new GameObject("Check", typeof(RectTransform), typeof(Image)); mark.transform.SetParent(go.transform, false); mark.GetComponent<Image>().color = new Color(0.28f, 0.78f, 0.85f);
+        RectTransform mr = mark.GetComponent<RectTransform>(); mr.anchorMin = new Vector2(0.2f, 0.2f); mr.anchorMax = new Vector2(0.8f, 0.8f); mr.offsetMin = Vector2.zero; mr.offsetMax = Vector2.zero;
+        Toggle toggle = go.GetComponent<Toggle>(); toggle.targetGraphic = go.GetComponent<Image>(); toggle.graphic = mark.GetComponent<Image>();
+        ColorBlock colors = toggle.colors; colors.normalColor = new Color(0.13f, 0.2f, 0.28f); colors.highlightedColor = new Color(0.18f, 0.3f, 0.4f); toggle.colors = colors;
+        toggle.isOn = value; toggle.onValueChanged.AddListener(v => changed(v)); return toggle;
+    }
+
+    private Dropdown MakeDropdown(Transform parent, string[] options, int value, Action<int> changed)
+    {
+        GameObject go = new GameObject("Dropdown", typeof(RectTransform), typeof(Image), typeof(Dropdown)); go.transform.SetParent(parent, false); go.GetComponent<Image>().color = new Color(0.13f, 0.2f, 0.28f);
+        Text label = MakeText(go.transform, options[Mathf.Clamp(value, 0, options.Length - 1)], 13, TextAnchor.MiddleCenter, Color.white);
+        Dropdown dropdown = go.GetComponent<Dropdown>(); dropdown.captionText = label; dropdown.options.Clear();
+        for (int i = 0; i < options.Length; i++) dropdown.options.Add(new Dropdown.OptionData(options[i]));
+        dropdown.value = Mathf.Clamp(value, 0, options.Length - 1); dropdown.onValueChanged.AddListener(v => { label.text = options[v]; changed(v); }); return dropdown;
+    }
+
+    private static void Stretch(RectTransform rect)
+    { rect.anchorMin = Vector2.zero; rect.anchorMax = Vector2.one; rect.offsetMin = Vector2.zero; rect.offsetMax = Vector2.zero; }
+}

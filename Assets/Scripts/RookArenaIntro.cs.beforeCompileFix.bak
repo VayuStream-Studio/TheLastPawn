@@ -1,0 +1,594 @@
+using System.Collections;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.UI;
+using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
+using Unity.Cinemachine;
+using UnityEngine.InputSystem;
+using StarterAssets;
+
+/// <summary>
+/// Waits for arena entry, plays a one-shot cinematic introduction, then
+/// reveals the boss health bar before enabling combat and the dodge hint.
+/// Add this to the same GameObject as RookBossController.
+/// </summary>
+[DisallowMultipleComponent]
+[DefaultExecutionOrder(-150)]
+public sealed class RookArenaIntro : MonoBehaviour
+{
+    [Header("References")]
+    public RookBossController boss;
+    public Transform player;
+
+    [Header("Arena Trigger & Timing")]
+    [Min(1f)] public float triggerRadius = 8.0f;
+    [Min(0.1f)] public float cameraMoveDuration = 0.72f;
+    [Min(0.1f)] public float riseDuration = 0.52f;
+    [Min(0.1f)] public float returnDuration = 0.72f;
+
+    [Header("Framing")]
+    [Min(1f)] public float cameraDistance = 3.8f;
+    [Min(0f)] public float lowAngleHeight = 0.92f;
+    [Range(30f, 70f)] public float cinematicFov = 47f;
+    [Min(0f)] public float riseAmount = 0.24f;
+
+    private Camera renderCamera;
+    private CinemachineBrain brain;
+    private bool brainWasEnabled;
+    private bool hasCameraData;
+    private UniversalAdditionalCameraData cameraData;
+    private bool originalPostProcessing;
+    private Vector3 originalCameraPosition;
+    private Quaternion originalCameraRotation;
+    private float originalFov;
+    private readonly List<Behaviour> lockedBehaviours = new List<Behaviour>();
+    private readonly List<bool> lockedStates = new List<bool>();
+    private GameObject letterboxCanvas;
+    private CanvasGroup letterboxGroup;
+    private GameObject cinematicVolumeObject;
+    private Volume cinematicVolume;
+    private VolumeProfile cinematicProfile;
+    private Light rimLight;
+    private bool sequenceStarted;
+    private bool sequenceFinished;
+
+    private void Awake()
+    {
+        if (boss == null) boss = GetComponent<RookBossController>();
+        if (boss != null)
+        {
+            boss.SetFightActive(false);
+            HideHealthBarBeforeFight();
+        }
+    }
+
+    private void Start()
+    {
+        if (sequenceStarted) return;
+        sequenceStarted = true;
+        StartCoroutine(WaitForArenaEntry());
+    }
+
+    private IEnumerator WaitForArenaEntry()
+    {
+        // Hide the health bar while the player explores toward the arena.
+        // The 8 m entry radius is based on the current Playground spawn layout.
+        yield return null;
+        HideHealthBarBeforeFight();
+        while (player == null && boss != null)
+        {
+            if (boss.player != null) player = boss.player;
+            else
+            {
+                GameObject found = null;
+                try { found = GameObject.FindGameObjectWithTag("Player"); }
+                catch (UnityException) { }
+                if (found != null) player = found.transform;
+            }
+            if (player == null) yield return null;
+        }
+
+        if (boss == null || player == null)
+        {
+            Debug.LogWarning("RookArenaIntro: boss or player reference is missing; starting the fight without the cinematic.", this);
+            if (boss != null) boss.BeginFight();
+            sequenceFinished = true;
+            yield break;
+        }
+
+        float radiusSqr = triggerRadius * triggerRadius;
+        while (boss != null && player != null && (player.position - boss.transform.position).sqrMagnitude > radiusSqr)
+            yield return null;
+
+        // If the player opens Ctrl+Esc on the arena threshold, defer the
+        // intro until gameplay resumes instead of locking the camera behind UI.
+        while (Time.timeScale <= 0f)
+            yield return null;
+
+        if (boss != null && player != null)
+            yield return PlayIntro();
+    }
+
+    private IEnumerator PlayIntro()
+    {
+        // Let the boss and the Starter Assets components complete Start first;
+        // the initialised health bar and camera rig are then safe to capture.
+        yield return null;
+        if (boss == null) boss = GetComponent<RookBossController>();
+        if (player == null && boss != null) player = boss.player;
+        if (player == null)
+        {
+            GameObject playerObject = null;
+            try { playerObject = GameObject.FindGameObjectWithTag("Player"); }
+            catch (UnityException) { }
+            if (playerObject != null) player = playerObject.transform;
+        }
+
+        if (boss == null || player == null)
+        {
+            if (boss != null) boss.BeginFight();
+            sequenceFinished = true;
+            yield break;
+        }
+
+        boss.SetFightActive(false);
+        LockPlayerBehaviours();
+        PrepareHealthBar();
+        BuildLetterbox();
+        BuildCinematicVolume();
+        CreateRimLight();
+
+        renderCamera = Camera.main;
+        if (renderCamera != null)
+        {
+            originalCameraPosition = renderCamera.transform.position;
+            originalCameraRotation = renderCamera.transform.rotation;
+            originalFov = renderCamera.fieldOfView;
+            brain = renderCamera.GetComponent<CinemachineBrain>();
+            if (brain != null)
+            {
+                brainWasEnabled = brain.enabled;
+                brain.enabled = false;
+            }
+            cameraData = renderCamera.GetComponent<UniversalAdditionalCameraData>();
+            if (cameraData != null)
+            {
+                hasCameraData = true;
+                originalPostProcessing = cameraData.renderPostProcessing;
+                cameraData.renderPostProcessing = true;
+            }
+        }
+
+        Vector3 originalRookPosition = boss.transform.position;
+        Quaternion originalRookRotation = boss.transform.rotation;
+        Transform sword = FindSword();
+        Quaternion originalSwordRotation = sword != null ? sword.localRotation : Quaternion.identity;
+        Vector3 focus = GetRookFocusPoint();
+        Vector3 flatFromCamera = renderCamera != null ? renderCamera.transform.position - boss.transform.position : -boss.transform.forward;
+        flatFromCamera.y = 0f;
+        if (flatFromCamera.sqrMagnitude < 0.001f) flatFromCamera = -boss.transform.forward;
+        flatFromCamera.Normalize();
+        Vector3 cinematicPosition = boss.transform.position + flatFromCamera * cameraDistance + Vector3.up * lowAngleHeight;
+        Quaternion cinematicRotation = Quaternion.LookRotation((focus - cinematicPosition).normalized, Vector3.up);
+
+        LastPawnAudioDirector.PlaySfx("BossCharge", boss.transform.position, 0.72f);
+        yield return FadeLetterbox(1f, 0.18f);
+        SetVolumeWeight(0.78f);
+        if (renderCamera != null)
+            yield return MoveCamera(cinematicPosition, cinematicRotation, cinematicFov, cameraMoveDuration);
+        else
+            yield return WaitScaled(0.25f);
+
+        // Rook emerges with a short, heavy rise and turns to lock its gaze on the player.
+        Vector3 risenPosition = originalRookPosition + Vector3.up * riseAmount;
+        Vector3 look = player.position - boss.transform.position;
+        look.y = 0f;
+        Quaternion facingRotation = look.sqrMagnitude > 0.001f
+            ? Quaternion.LookRotation(look.normalized, Vector3.up)
+            : originalRookRotation;
+        yield return AnimateRookRise(originalRookPosition, risenPosition, originalRookRotation, facingRotation);
+        LastPawnAudioDirector.PlaySfx("RookStep", boss.transform.position, 0.88f);
+
+        // Sword lift -> impact -> settle. Rotation follows the same X-axis
+        // overhead telegraph used by the Rook's normal sword attack.
+        if (sword != null)
+        {
+            yield return AnimateSword(sword, originalSwordRotation, Quaternion.Euler(66f, 0f, 0f), 0.18f);
+            yield return AnimateSword(sword, sword.localRotation, Quaternion.Euler(110f, 0f, 0f), 0.16f);
+        }
+        Vector3 impactPoint = GetGroundImpactPoint();
+        LastPawnAudioDirector.PlaySfx("BossImpact", impactPoint, 1f);
+        LastPawnAudioDirector.PlaySfx("RookArmorClatter", impactPoint, 0.82f);
+        CameraShake.TriggerShake(0.48f, 0.23f);
+        SpawnIntroSparks(impactPoint);
+        if (sword != null)
+            yield return AnimateSword(sword, sword.localRotation, originalSwordRotation, 0.18f);
+        yield return WaitScaled(0.20f);
+        // Settle back onto the authored floor position so the intro never
+        // leaves the boss hovering after its dramatic rise.
+        yield return AnimateRookSettle(risenPosition, originalRookPosition, facingRotation, 0.22f);
+
+        // Return to the saved player-camera pose before restoring Cinemachine.
+        if (renderCamera != null)
+            yield return MoveCamera(originalCameraPosition, originalCameraRotation, originalFov, returnDuration);
+        boss.transform.position = originalRookPosition;
+        boss.transform.rotation = facingRotation;
+        if (brain != null) brain.enabled = brainWasEnabled;
+        if (cameraData != null && hasCameraData) cameraData.renderPostProcessing = originalPostProcessing;
+        yield return FadeLetterbox(0f, 0.18f);
+        SetVolumeWeight(0f);
+        RestorePlayerBehaviours();
+
+        // Reveal the health bar first; combat and the one dodge hint activate
+        // only after the cinematic hand-off is complete.
+        yield return AnimateHealthBarReveal(0.42f);
+        boss.BeginFight();
+        CleanupCinematicVisuals();
+        sequenceFinished = true;
+    }
+
+    private void LockPlayerBehaviours()
+    {
+        lockedBehaviours.Clear();
+        lockedStates.Clear();
+        if (player == null) return;
+        PlayerDodge dodge = player.GetComponent<PlayerDodge>();
+        if (dodge != null) dodge.CancelDodgeAndRestoreMovement();
+        PlayerStaminaDash stamina = player.GetComponent<PlayerStaminaDash>();
+        if (stamina != null) stamina.CancelDashAndRestoreMovement();
+        Behaviour[] candidates = player.GetComponents<Behaviour>();
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            Behaviour b = candidates[i];
+            if (b == null) continue;
+            bool shouldLock = b is FirstPersonController || b is PlayerInput || b is PlayerDodge ||
+                              b is PlayerSword || b is PlayerStaminaDash || b is PlayerInteractionPrompt ||
+                              b is InteractiveDungeonMap;
+            if (!shouldLock || b is FirstPersonController) continue;
+            lockedBehaviours.Add(b);
+            lockedStates.Add(b.enabled);
+            b.enabled = false;
+        }
+        FirstPersonController controller = player.GetComponent<FirstPersonController>();
+        if (controller != null)
+        {
+            lockedBehaviours.Add(controller);
+            lockedStates.Add(controller.enabled);
+            controller.enabled = false;
+        }
+        StarterAssetsInputs inputs = player.GetComponent<StarterAssetsInputs>();
+        if (inputs != null)
+        {
+            inputs.move = Vector2.zero;
+            inputs.look = Vector2.zero;
+            inputs.jump = false;
+            inputs.sprint = false;
+        }
+    }
+
+    private void RestorePlayerBehaviours()
+    {
+        for (int i = 0; i < lockedBehaviours.Count; i++)
+            if (lockedBehaviours[i] != null) lockedBehaviours[i].enabled = lockedStates[i];
+        lockedBehaviours.Clear();
+        lockedStates.Clear();
+        if (player != null)
+        {
+            StarterAssetsInputs inputs = player.GetComponent<StarterAssetsInputs>();
+            if (inputs != null)
+            {
+                inputs.move = Vector2.zero;
+                inputs.look = Vector2.zero;
+                inputs.jump = false;
+                inputs.sprint = false;
+            }
+        }
+    }
+
+    private void HideHealthBarBeforeFight()
+    {
+        if (boss == null || boss.healthBarUI == null) return;
+        boss.healthBarUI.gameObject.SetActive(true);
+        CanvasGroup group = boss.healthBarUI.GetComponent<CanvasGroup>();
+        if (group == null) group = boss.healthBarUI.gameObject.AddComponent<CanvasGroup>();
+        group.alpha = 0f;
+        group.interactable = false;
+        group.blocksRaycasts = false;
+    }
+
+    private void PrepareHealthBar()
+    {
+        if (boss == null || boss.healthBarUI == null) return;
+        boss.healthBarUI.gameObject.SetActive(true);
+        CanvasGroup group = boss.healthBarUI.GetComponent<CanvasGroup>();
+        if (group == null) group = boss.healthBarUI.gameObject.AddComponent<CanvasGroup>();
+        group.alpha = 0f;
+        group.interactable = false;
+        group.blocksRaycasts = false;
+        boss.healthBarUI.maxValue = boss.MaxHealth;
+        boss.healthBarUI.value = 0f;
+    }
+
+    private IEnumerator AnimateHealthBarReveal(float duration)
+    {
+        if (boss == null || boss.healthBarUI == null) yield break;
+        Slider slider = boss.healthBarUI;
+        CanvasGroup group = slider.GetComponent<CanvasGroup>();
+        if (group == null) group = slider.gameObject.AddComponent<CanvasGroup>();
+        slider.gameObject.SetActive(true);
+        float elapsed = 0f;
+        float max = boss.MaxHealth;
+        while (elapsed < duration)
+        {
+            elapsed += Time.deltaTime;
+            float t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
+            slider.value = Mathf.Lerp(0f, max, t);
+            group.alpha = t;
+            yield return null;
+        }
+        slider.value = max;
+        group.alpha = 1f;
+    }
+
+    private void BuildLetterbox()
+    {
+        if (letterboxCanvas != null) return;
+        letterboxCanvas = new GameObject("Rook Intro Letterbox", typeof(Canvas), typeof(CanvasScaler), typeof(CanvasGroup));
+        Canvas canvas = letterboxCanvas.GetComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvas.sortingOrder = 1200;
+        CanvasScaler scaler = letterboxCanvas.GetComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        scaler.referenceResolution = new Vector2(1920f, 1080f);
+        letterboxGroup = letterboxCanvas.GetComponent<CanvasGroup>();
+        letterboxGroup.alpha = 0f;
+        letterboxGroup.interactable = false;
+        letterboxGroup.blocksRaycasts = false;
+        CreateBar(letterboxCanvas.transform, "Top Letterbox", true);
+        CreateBar(letterboxCanvas.transform, "Bottom Letterbox", false);
+    }
+
+    private static void CreateBar(Transform parent, string name, bool top)
+    {
+        GameObject bar = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+        bar.transform.SetParent(parent, false);
+        Image image = bar.GetComponent<Image>();
+        image.color = Color.black;
+        image.raycastTarget = false;
+        RectTransform rect = bar.GetComponent<RectTransform>();
+        rect.anchorMin = top ? new Vector2(0f, 1f) : new Vector2(0f, 0f);
+        rect.anchorMax = top ? new Vector2(1f, 1f) : new Vector2(1f, 0f);
+        rect.pivot = top ? new Vector2(0.5f, 1f) : new Vector2(0.5f, 0f);
+        rect.anchoredPosition = Vector2.zero;
+        rect.sizeDelta = new Vector2(0f, 104f);
+    }
+
+    private void BuildCinematicVolume()
+    {
+        if (cinematicVolumeObject != null) return;
+        cinematicVolumeObject = new GameObject("Rook Intro Cinematic Volume", typeof(Volume));
+        cinematicVolume = cinematicVolumeObject.GetComponent<Volume>();
+        cinematicVolume.isGlobal = true;
+        cinematicVolume.priority = 1100f;
+        cinematicVolume.weight = 0f;
+        cinematicProfile = ScriptableObject.CreateInstance<VolumeProfile>();
+        DepthOfField depth = cinematicProfile.Add<DepthOfField>(true);
+        depth.active = true;
+        depth.mode.Override(DepthOfFieldMode.Gaussian);
+        depth.gaussianStart.Override(1.4f);
+        depth.gaussianEnd.Override(7f);
+        depth.gaussianMaxRadius.Override(1f);
+        depth.highQualitySampling.Override(true);
+        Vignette vignette = cinematicProfile.Add<Vignette>(true);
+        vignette.active = true;
+        vignette.intensity.Override(0.34f);
+        vignette.smoothness.Override(0.76f);
+        vignette.roundness.Override(1f);
+        vignette.color.Override(new Color(0.008f, 0.012f, 0.025f, 1f));
+        cinematicVolume.sharedProfile = cinematicProfile;
+    }
+
+    private void CreateRimLight()
+    {
+        if (boss == null || rimLight != null) return;
+        GameObject lightObject = new GameObject("Rook Intro Rim Light", typeof(Light));
+        lightObject.transform.SetParent(boss.transform, false);
+        lightObject.transform.localPosition = new Vector3(-2.2f, 3.0f, -1.4f);
+        Light light = lightObject.GetComponent<Light>();
+        light.type = LightType.Point;
+        light.color = new Color(0.35f, 0.55f, 0.95f);
+        light.intensity = 2.1f;
+        light.range = 8f;
+        light.shadows = LightShadows.None;
+        rimLight = light;
+    }
+
+    private void SetVolumeWeight(float value)
+    {
+        if (cinematicVolume != null) cinematicVolume.weight = Mathf.Clamp01(value);
+    }
+
+    private IEnumerator FadeLetterbox(float target, float duration)
+    {
+        if (letterboxGroup == null) yield break;
+        float start = letterboxGroup.alpha;
+        float elapsed = 0f;
+        while (elapsed < duration)
+        {
+            elapsed += Time.deltaTime;
+            letterboxGroup.alpha = Mathf.Lerp(start, target, Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration)));
+            SetVolumeWeight(Mathf.Lerp(target == 1f ? 0f : 0.78f, target == 1f ? 0.78f : 0f, Mathf.Clamp01(elapsed / duration)));
+            yield return null;
+        }
+        letterboxGroup.alpha = target;
+        SetVolumeWeight(target == 1f ? 0.78f : 0f);
+    }
+
+    private IEnumerator MoveCamera(Vector3 position, Quaternion rotation, float fov, float duration)
+    {
+        if (renderCamera == null) yield break;
+        Transform cam = renderCamera.transform;
+        Vector3 startPosition = cam.position;
+        Quaternion startRotation = cam.rotation;
+        float startFov = renderCamera.fieldOfView;
+        float elapsed = 0f;
+        while (elapsed < duration)
+        {
+            elapsed += Time.deltaTime;
+            float t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
+            cam.SetPositionAndRotation(Vector3.Lerp(startPosition, position, t), Quaternion.Slerp(startRotation, rotation, t));
+            renderCamera.fieldOfView = Mathf.Lerp(startFov, fov, t);
+            yield return null;
+        }
+        cam.SetPositionAndRotation(position, rotation);
+        renderCamera.fieldOfView = fov;
+    }
+
+    private IEnumerator AnimateRookRise(Vector3 startPosition, Vector3 endPosition,
+        Quaternion startRotation, Quaternion endRotation)
+    {
+        float elapsed = 0f;
+        while (elapsed < riseDuration)
+        {
+            elapsed += Time.deltaTime;
+            float t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / riseDuration));
+            float bounce = Mathf.Sin(t * Mathf.PI) * 0.035f;
+            boss.transform.position = Vector3.Lerp(startPosition, endPosition, t) + Vector3.up * bounce;
+            boss.transform.rotation = Quaternion.Slerp(startRotation, endRotation, t);
+            yield return null;
+        }
+        boss.transform.SetPositionAndRotation(endPosition, endRotation);
+    }
+
+    private IEnumerator AnimateRookSettle(Vector3 startPosition, Vector3 endPosition, Quaternion rotation, float duration)
+    {
+        float elapsed = 0f;
+        while (elapsed < duration)
+        {
+            elapsed += Time.deltaTime;
+            float t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
+            if (boss != null)
+                boss.transform.SetPositionAndRotation(Vector3.Lerp(startPosition, endPosition, t), rotation);
+            yield return null;
+        }
+        if (boss != null) boss.transform.SetPositionAndRotation(endPosition, rotation);
+    }
+
+    private static IEnumerator AnimateSword(Transform sword, Quaternion from, Quaternion to, float duration)
+    {
+        if (sword == null) yield break;
+        float elapsed = 0f;
+        while (elapsed < duration)
+        {
+            elapsed += Time.deltaTime;
+            float t = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / duration));
+            if (sword != null) sword.localRotation = Quaternion.Slerp(from, to, t);
+            yield return null;
+        }
+        if (sword != null) sword.localRotation = to;
+    }
+
+    private Transform FindSword()
+    {
+        RookSwordCombat combat = boss != null ? boss.GetComponent<RookSwordCombat>() : null;
+        if (combat != null && combat.swordTransform != null) return combat.swordTransform;
+        if (boss == null) return null;
+        Transform[] children = boss.GetComponentsInChildren<Transform>(true);
+        for (int i = 0; i < children.Length; i++)
+            if (children[i] != null && string.Equals(children[i].name, "ModelSword005", System.StringComparison.OrdinalIgnoreCase)) return children[i];
+        return null;
+    }
+
+    private Vector3 GetRookFocusPoint()
+    {
+        Renderer[] renderers = boss.GetComponentsInChildren<Renderer>(true);
+        Bounds bounds = new Bounds(boss.transform.position, Vector3.one * 2f);
+        bool found = false;
+        for (int i = 0; i < renderers.Length; i++)
+        {
+            if (renderers[i] == null || !renderers[i].enabled) continue;
+            if (!found) { bounds = renderers[i].bounds; found = true; }
+            else bounds.Encapsulate(renderers[i].bounds);
+        }
+        return found ? new Vector3(bounds.center.x, bounds.min.y + bounds.size.y * 0.68f, bounds.center.z)
+                     : boss.transform.position + Vector3.up * 2f;
+    }
+
+    private Vector3 GetGroundImpactPoint()
+    {
+        Vector3 fallback = boss != null ? boss.transform.position : transform.position;
+        Renderer[] renderers = boss != null ? boss.GetComponentsInChildren<Renderer>(true) : new Renderer[0];
+        Bounds bounds = new Bounds(fallback, Vector3.one);
+        bool found = false;
+        for (int i = 0; i < renderers.Length; i++)
+        {
+            if (renderers[i] == null || !renderers[i].enabled) continue;
+            if (!found) { bounds = renderers[i].bounds; found = true; }
+            else bounds.Encapsulate(renderers[i].bounds);
+        }
+        return found ? new Vector3(bounds.center.x, bounds.min.y + 0.035f, bounds.center.z) : fallback;
+    }
+
+    private static void SpawnIntroSparks(Vector3 point)
+    {
+        GameObject fx = new GameObject("Rook Intro Sword Impact Sparks");
+        fx.transform.position = point;
+        ParticleSystem ps = fx.AddComponent<ParticleSystem>();
+        ParticleSystem.MainModule main = ps.main;
+        main.duration = 0.48f;
+        main.loop = false;
+        main.startLifetime = new ParticleSystem.MinMaxCurve(0.18f, 0.48f);
+        main.startSpeed = new ParticleSystem.MinMaxCurve(2.8f, 6.2f);
+        main.startSize = new ParticleSystem.MinMaxCurve(0.035f, 0.11f);
+        main.startColor = new ParticleSystem.MinMaxGradient(new Color(1f, 0.46f, 0.12f), new Color(1f, 0.82f, 0.38f));
+        main.gravityModifier = 1.35f;
+        main.simulationSpace = ParticleSystemSimulationSpace.World;
+        ParticleSystem.EmissionModule emission = ps.emission;
+        emission.SetBursts(new[] { new ParticleSystem.Burst(0f, 28) });
+        ParticleSystem.ShapeModule shape = ps.shape;
+        shape.shapeType = ParticleSystemShapeType.Cone;
+        shape.angle = 38f;
+        shape.radius = 0.12f;
+        ParticleSystemRenderer renderer = ps.GetComponent<ParticleSystemRenderer>();
+        renderer.renderMode = ParticleSystemRenderMode.Billboard;
+        renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        ps.Play();
+        Destroy(fx, 1.8f);
+    }
+
+    private static IEnumerator WaitScaled(float seconds)
+    {
+        float elapsed = 0f;
+        while (elapsed < seconds)
+        {
+            elapsed += Time.deltaTime;
+            yield return null;
+        }
+    }
+
+    private void CleanupCinematicVisuals()
+    {
+        if (rimLight != null) Destroy(rimLight.gameObject);
+        if (letterboxCanvas != null) Destroy(letterboxCanvas);
+        if (cinematicVolumeObject != null) Destroy(cinematicVolumeObject);
+        if (cinematicProfile != null) Destroy(cinematicProfile);
+        rimLight = null;
+        letterboxCanvas = null;
+        letterboxGroup = null;
+        cinematicVolumeObject = null;
+        cinematicVolume = null;
+        cinematicProfile = null;
+    }
+
+    private void OnDestroy()
+    {
+        if (!sequenceFinished)
+        {
+            if (brain != null) brain.enabled = brainWasEnabled;
+            if (cameraData != null && hasCameraData) cameraData.renderPostProcessing = originalPostProcessing;
+            RestorePlayerBehaviours();
+        }
+        CleanupCinematicVisuals();
+    }
+}

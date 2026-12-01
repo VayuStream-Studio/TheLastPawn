@@ -27,6 +27,8 @@ public class RookTendrils : MonoBehaviour
 
     private float staggerTimer = 0f;
     private float nextLashTime = 0f;
+    private bool paused;
+    private bool stopped;
 
     void Start()
     {
@@ -44,6 +46,12 @@ public class RookTendrils : MonoBehaviour
 
         Shader shader = Shader.Find("Universal Render Pipeline/Lit");
         if (shader == null) shader = Shader.Find("Standard");
+        if (shader == null)
+        {
+            enabled = false;
+            Debug.LogWarning("RookTendrils: no compatible shader was found; tendril visuals are disabled.", this);
+            return;
+        }
         Material mat = new Material(shader);
         mat.color = symbioteColor;
         if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", 0.65f);
@@ -74,6 +82,38 @@ public class RookTendrils : MonoBehaviour
         nextLashTime = Time.time + 1.5f;
     }
 
+    public void SetPaused(bool value)
+    {
+        if (stopped) return;
+        paused = value;
+        if (paused)
+        {
+            staggerTimer = 0f;
+            if (lashProgress == null || hasDealtDamageThisLash == null)
+                return;
+            for (int i = 0; i < lashProgress.Length; i++)
+            {
+                lashProgress[i] = 0f;
+                hasDealtDamageThisLash[i] = false;
+            }
+        }
+    }
+
+    public void StopImmediately()
+    {
+        stopped = true;
+        paused = true;
+        if (tendrils == null) tendrils = GetComponentsInChildren<LineRenderer>(true);
+        if (tendrils == null) tendrils = new LineRenderer[0];
+        for (int i = 0; i < tendrils.Length; i++)
+        {
+            if (tendrils[i] == null) continue;
+            tendrils[i].positionCount = 0;
+            tendrils[i].enabled = false;
+        }
+        lashProgress = new float[0];
+    }
+
     public void TriggerStaggerThrash(float duration = 2.5f)
     {
         staggerTimer = duration;
@@ -82,6 +122,9 @@ public class RookTendrils : MonoBehaviour
 
     void Update()
     {
+        if (paused || stopped || tendrils == null || tendrils.Length == 0)
+            return;
+
         bool isStaggered = staggerTimer > 0f;
         if (isStaggered) staggerTimer -= Time.deltaTime;
 
@@ -138,7 +181,10 @@ public class RookTendrils : MonoBehaviour
                     if (Vector3.Distance(worldTip, playerTarget.position) <= hitRadius)
                     {
                         hasDealtDamageThisLash[i] = true;
-                        playerTarget.SendMessage("TakeDamage", lashDamage, SendMessageOptions.DontRequireReceiver);
+                        PlayerHealth health = playerTarget.GetComponentInParent<PlayerHealth>();
+                        if (health != null)
+                            health.TakeDamage(lashDamage);
+                        LastPawnAudioDirector.PlaySfx("PlayerHit", playerTarget.position, 0.6f);
                         CameraShake.TriggerShake(0.22f, 0.16f);
                     }
                 }

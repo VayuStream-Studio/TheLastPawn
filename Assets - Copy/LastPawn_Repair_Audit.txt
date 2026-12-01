@@ -1,0 +1,57 @@
+﻿THE LAST PAWN — FLOOR / DOOR COLLISION AUDIT
+Scene: Assets/Starter Assets/Sample/FirstPersonController/Playground.unity
+Generated: 2026-11-29 23:06:40
+
+WALKABLE FLOOR COLLIDERS (world-space bounds):
+  Floor_Flat (3) / MeshCollider  minY=-1.604146  maxY=-1.272890  enabled=True  trigger=False  layer=Default
+  Floor_Flat / MeshCollider  minY=-1.604146  maxY=-1.272890  enabled=True  trigger=False  layer=Default
+  Floor_Flat (4) / MeshCollider  minY=-1.604146  maxY=-1.272890  enabled=True  trigger=False  layer=Default
+  Floor_Flat (5) / MeshCollider  minY=-1.604146  maxY=-1.272890  enabled=True  trigger=False  layer=Default
+  Floor_Flat (6) / MeshCollider  minY=-1.604146  maxY=-1.272890  enabled=True  trigger=False  layer=Default
+  Floor_Flat (1) / MeshCollider  minY=-1.604146  maxY=-1.272890  enabled=True  trigger=False  layer=Default
+  Floor_Flat (2) / MeshCollider  minY=-1.604146  maxY=-1.272890  enabled=True  trigger=False  layer=Default
+  Floor_Flat_Upper_A / MeshCollider  minY=4.257004  maxY=4.588260  enabled=True  trigger=False  layer=Default
+  Floor_Flat_Upper_B / MeshCollider  minY=4.257004  maxY=4.588260  enabled=True  trigger=False  layer=Default
+LOWER FLAT FLOOR TOP (minimum solid Floor_Flat bounds.max.y): -1.272890
+
+FLOOR MESH GEOMETRY / TRANSFORMS:
+  Floor_Flat (3) localPosY=-0.260000 localScaleY=1.000000 meshLocalY=[0.000000, 0.252462] transformedMeshTopY=-1.272890
+  Floor_Flat localPosY=-0.260000 localScaleY=1.000000 meshLocalY=[0.000000, 0.252462] transformedMeshTopY=-1.272890
+  Floor_Flat (4) localPosY=-0.260000 localScaleY=1.000000 meshLocalY=[0.000000, 0.252462] transformedMeshTopY=-1.272890
+  Floor_Flat (5) localPosY=-0.260000 localScaleY=1.000000 meshLocalY=[0.000000, 0.252462] transformedMeshTopY=-1.272890
+  Floor_Flat (6) localPosY=-0.260000 localScaleY=1.000000 meshLocalY=[0.000000, 0.252462] transformedMeshTopY=-1.272890
+  Floor_Flat (1) localPosY=-0.260000 localScaleY=1.000000 meshLocalY=[0.000000, 0.252462] transformedMeshTopY=-1.272890
+  Floor_Flat (2) localPosY=-0.260000 localScaleY=1.000000 meshLocalY=[0.000000, 0.252462] transformedMeshTopY=-1.272890
+  Floor_Flat_Upper_A localPosY=4.207000 localScaleY=1.000000 meshLocalY=[0.000000, 0.252462] transformedMeshTopY=4.588260
+  Floor_Flat_Upper_B localPosY=4.207000 localScaleY=1.000000 meshLocalY=[0.000000, 0.252462] transformedMeshTopY=4.588260
+
+UPPER FLAT FLOOR CHECK:
+UPPER FLAT FLOOR TOP (highest matching solid collider above lower level): 4.588260
+
+STAIR COLLIDERS (bounds top is stair geometry, not automatically an upper floor):
+  Stair maxY=2.051147 enabled=True trigger=False
+  Stair (1) maxY=5.134582 enabled=True trigger=False
+
+FREESTANDING FLOOR PROP BOUNDS AFTER ALIGNMENT:
+  Chair_Small.001 rendererMinY=-1.263000 rendererMaxY=-0.638635 solidColliders=1
+  Table.003 rendererMinY=-1.263000 rendererMaxY=-0.084494 solidColliders=1
+  Barrel_C (1) rendererMinY=0.179918 rendererMaxY=1.043667 solidColliders=1
+  Cauldron rendererMinY=-1.260892 rendererMaxY=-0.170924 solidColliders=1
+  Barrel_C (3) rendererMinY=-1.260943 rendererMaxY=-0.114750 solidColliders=1
+  Barrel_C (2) rendererMinY=-1.263507 rendererMaxY=-0.144961 solidColliders=1
+  Pot rendererMinY=-1.260994 rendererMaxY=-0.275138 solidColliders=1
+  Barrel_C rendererMinY=-1.263676 rendererMaxY=0.227171 solidColliders=1
+
+DOOR HINGE AUDIT:
+  Door_Middle rootWorld=(7.718, -1.263, 12.968) hingeLocal=(-1.477, -0.001, 0.000) meshBottomLocalY=-0.001109 hingeMatchesMeshBottom=YES interaction=FKeyInteractable zone=present
+  Door_Middle (1) rootWorld=(15.530, -1.263, -2.902) hingeLocal=(-1.477, -0.001, 0.000) meshBottomLocalY=-0.001109 hingeMatchesMeshBottom=YES interaction=FKeyInteractable zone=present
+  Door_Middle (2) rootWorld=(7.590, 4.598, 32.696) hingeLocal=(-1.477, -0.001, 0.000) meshBottomLocalY=-0.001109 hingeMatchesMeshBottom=YES interaction=FKeyInteractable zone=present
+
+DUPLICATE DODGE UI:
+Legacy scene object DodgePromptText removed by installer; only RookFirstAttackDodgeHint creates the combat dodge HUD. PlayerInteractionPrompt suppresses interaction UI during active combat.
+
+PLAYER COLLISION MATRIX CHECK:
+  No ignored player/floor layer pair found among named floor objects.
+
+Expected geometry from supplied Playground source (world transform includes Environment Y scale=1.3121): Floor_Flat mesh local Y max=0.252462. Lower tile local Y=-0.25999975 predicts world top=-1.272890. Upper tile local Y=4.207 predicts world top=4.588260. Actual collider bounds above take precedence if the active scene differs.
+Note: This is a scene-file/runtime Editor audit at installation time. Enter Play Mode and walk every floor edge, stair tread and door approach to validate contact behaviour.

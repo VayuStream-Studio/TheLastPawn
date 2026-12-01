@@ -1,5 +1,6 @@
 using UnityEngine;
 using System.Collections;
+using System.Collections.Generic;
 
 public class RookSwordCombat : MonoBehaviour
 {
@@ -24,25 +25,62 @@ public class RookSwordCombat : MonoBehaviour
 
     private bool isAttacking = false;
     private bool isDashing = false;
+    private bool hitPlayerThisAttack;
+    private RookBossController bossBrain;
+    private readonly List<Material> transientEffectMaterials = new List<Material>();
+
+    public bool IsAttacking => isAttacking;
+
+    public void CancelForBossDeath()
+    {
+        StopAllCoroutines();
+        isAttacking = false;
+        isDashing = false;
+        hitPlayerThisAttack = false;
+        for (int i = 0; i < transientEffectMaterials.Count; i++)
+            if (transientEffectMaterials[i] != null) Destroy(transientEffectMaterials[i]);
+        transientEffectMaterials.Clear();
+    }
 
     void Start()
     {
+        bossBrain = GetComponent<RookBossController>();
+
         if (playerTarget == null)
         {
             GameObject p = GameObject.FindGameObjectWithTag("Player");
             if (p != null) playerTarget = p.transform;
         }
 
-        if (swordTransform != null)
+        if (swordTransform == null)
         {
-            swordTransform.localPosition = restPos;
-            swordTransform.localEulerAngles = restRot;
+            Transform[] children = GetComponentsInChildren<Transform>(true);
+            for (int i = 0; i < children.Length; i++)
+            {
+                if (children[i].name == "ModelSword005")
+                {
+                    swordTransform = children[i];
+                    break;
+                }
+            }
         }
+
+        if (swordTransform == null)
+        {
+            Debug.LogWarning("RookSwordCombat: swordTransform is missing. Boss movement remains enabled, but sword attacks are disabled.", this);
+            enabled = false;
+            return;
+        }
+
+        swordTransform.localPosition = restPos;
+        swordTransform.localEulerAngles = restRot;
     }
 
     void Update()
     {
-        if (playerTarget == null) return;
+        if (playerTarget == null || swordTransform == null) return;
+        if (bossBrain != null && (bossBrain.IsDead || bossBrain.IsExternalMoveRunning || bossBrain.IsExternalMoveOpportunityOpen || bossBrain.IsActing || bossBrain.IsStaggered))
+            return;
 
         // Always face the player smoothly, unless actively executing a fast dash lunge
         if (!isDashing)
@@ -111,11 +149,16 @@ public class RookSwordCombat : MonoBehaviour
     // --- ATTACK: Overhead Slam ---
     IEnumerator OverheadAreaSlamWithIndicator()
     {
+        if (swordTransform == null || playerTarget == null) { isAttacking = false; yield break; }
         isAttacking = true;
+        RookFirstAttackDodgeHint.ShowOnce();
+        hitPlayerThisAttack = false;
+        LastPawnAudioDirector.PlaySfx("BossSwing", transform.position, 0.7f);
         yield return StartCoroutine(TransitionSword(readyPos, readyRot, 0.3f));
 
         GameObject redCircle = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
         redCircle.name = "SlamWarningCircle";
+        RookMoveVfxRegistry.Register(bossBrain, redCircle);
         redCircle.transform.position = transform.position + new Vector3(0, 0.05f, 0);
         redCircle.transform.localScale = new Vector3(5f, 0.02f, 5f);
         
@@ -125,10 +168,8 @@ public class RookSwordCombat : MonoBehaviour
         MeshRenderer circRend = redCircle.GetComponent<MeshRenderer>();
         if (circRend != null)
         {
-            Material redMat = new Material(Shader.Find("Universal Render Pipeline/Unlit"));
-            if (redMat.shader.name == "Hidden/InternalErrorShader") redMat = new Material(Shader.Find("Unlit/Color"));
-            redMat.color = new Color(1f, 0f, 0f, 0.7f);
-            circRend.material = redMat;
+            Material redMat = CreateEffectMaterial(new Color(1f, 0.025f, 0.015f, 0.88f));
+            if (redMat != null) circRend.sharedMaterial = redMat;
         }
 
         float elapsed = 0f;
@@ -153,6 +194,7 @@ public class RookSwordCombat : MonoBehaviour
         }
 
         CameraShake.TriggerShake(0.35f, 0.25f);
+        LastPawnAudioDirector.PlaySfx("BossImpact", transform.position, 0.95f);
         CheckCircularAoEHit(5.0f);
 
         yield return new WaitForSeconds(0.8f);
@@ -163,7 +205,11 @@ public class RookSwordCombat : MonoBehaviour
     // --- ATTACK: Samurai Dash ---
     IEnumerator SamuraiDashAttack()
     {
+        if (swordTransform == null || playerTarget == null) { isAttacking = false; yield break; }
         isAttacking = true;
+        RookFirstAttackDodgeHint.ShowOnce();
+        hitPlayerThisAttack = false;
+        LastPawnAudioDirector.PlaySfx("BossSwing", transform.position, 0.8f);
         yield return StartCoroutine(TransitionSword(readyPos, readyRot, 0.2f));
 
         // Lock rotation toward player right before locking in the dash trajectory
@@ -182,17 +228,16 @@ public class RookSwordCombat : MonoBehaviour
         while (elapsed < 0.2f)
         {
             elapsed += Time.deltaTime;
-            transform.position = Vector3.Lerp(startPos, targetPos, elapsed / 0.2f);
+            float dashT = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(elapsed / 0.2f));
+            transform.position = Vector3.Lerp(startPos, targetPos, dashT);
 
-            if (Vector3.Distance(transform.position, playerTarget.position) <= 2.0f)
-            {
-                playerTarget.SendMessage("TakeDamage", 1, SendMessageOptions.DontRequireReceiver);
-            }
+            TryHitPlayer(1, 2.0f);
             yield return null;
         }
 
         isDashing = false;
         CameraShake.TriggerShake(0.25f, 0.15f);
+        LastPawnAudioDirector.PlaySfx("BossImpact", transform.position, 0.8f);
         yield return new WaitForSeconds(0.6f);
         yield return StartCoroutine(TransitionSword(restPos, restRot, 0.4f));
         isAttacking = false;
@@ -201,55 +246,71 @@ public class RookSwordCombat : MonoBehaviour
     // --- ATTACK: Melee Slash + Sheathe ---
     IEnumerator MeleeSlashAndSheathe()
     {
+        if (swordTransform == null || playerTarget == null) { isAttacking = false; yield break; }
         isAttacking = true;
-        yield return StartCoroutine(TransitionSword(readyPos, readyRot, 0.2f));
+        RookFirstAttackDodgeHint.ShowOnce();
+        hitPlayerThisAttack = false;
+        LastPawnAudioDirector.PlaySfx("BossCharge", transform.position, 0.5f);
+        yield return StartCoroutine(TransitionSword(readyPos, new Vector3(-24f, -18f, 22f), 0.24f));
+        yield return new WaitForSeconds(0.12f); // readable anticipation / held threat
 
+        LastPawnAudioDirector.PlaySfx("BossSwing", swordTransform.position, 0.95f);
         float elapsed = 0f;
-        while (elapsed < 0.3f)
+        const float slashDuration = 0.22f;
+        while (elapsed < slashDuration)
         {
             elapsed += Time.deltaTime;
-            float angle = Mathf.Lerp(-45f, 90f, elapsed / 0.3f);
-            swordTransform.localRotation = Quaternion.Euler(0f, angle, 0f);
+            float t = Mathf.Clamp01(elapsed / slashDuration);
+            float sharpArc = Mathf.SmoothStep(0f, 1f, t);
+            float angle = Mathf.Lerp(-62f, 118f, sharpArc);
+            swordTransform.localRotation = Quaternion.Euler(8f * Mathf.Sin(t * Mathf.PI), angle, -18f * Mathf.Sin(t * Mathf.PI));
 
-            if (Vector3.Distance(swordTransform.position, playerTarget.position) <= 2.2f)
-            {
-                playerTarget.SendMessage("TakeDamage", 1, SendMessageOptions.DontRequireReceiver);
-            }
+            TryHitPlayer(1, 2.35f);
             yield return null;
         }
 
-        yield return new WaitForSeconds(0.4f);
-        yield return StartCoroutine(TransitionSword(restPos, restRot, 0.35f));
+        // Deliberate follow-through rather than an immediate snap back.
+        swordTransform.localRotation = Quaternion.Euler(24f, 138f, -32f);
+        LastPawnAudioDirector.PlaySfx(hitPlayerThisAttack ? "PlayerHit" : "BossImpact",
+            hitPlayerThisAttack ? playerTarget.position : swordTransform.position, 0.72f);
+        yield return new WaitForSeconds(0.16f);
+        yield return StartCoroutine(TransitionSword(restPos, restRot, 0.34f));
         isAttacking = false;
     }
 
     // --- ATTACK: Air Slash Projectile ---
     IEnumerator AirSlashAttack()
     {
+        if (swordTransform == null || playerTarget == null) { isAttacking = false; yield break; }
         isAttacking = true;
+        RookFirstAttackDodgeHint.ShowOnce();
+        hitPlayerThisAttack = false;
+        LastPawnAudioDirector.PlaySfx("BossSwing", transform.position, 0.7f);
         yield return StartCoroutine(TransitionSword(readyPos, readyRot, 0.2f));
         yield return new WaitForSeconds(0.2f);
         
         GameObject airWave = GameObject.CreatePrimitive(PrimitiveType.Cube);
         airWave.name = "AirSlashWave";
+        RookMoveVfxRegistry.Register(bossBrain, airWave);
         airWave.transform.position = swordTransform.position;
-        airWave.transform.rotation = Quaternion.LookRotation(playerTarget.position - airWave.transform.position);
+        Vector3 waveDirection = playerTarget.position - airWave.transform.position;
+        if (waveDirection.sqrMagnitude < 0.001f)
+            waveDirection = transform.forward;
+        airWave.transform.rotation = Quaternion.LookRotation(waveDirection.normalized);
         airWave.transform.localScale = new Vector3(1.5f, 0.4f, 0.2f);
 
         MeshRenderer mr = airWave.GetComponent<MeshRenderer>();
         if (mr != null)
         {
-            Material waveMat = new Material(Shader.Find("Universal Render Pipeline/Unlit"));
-            if (waveMat.shader.name == "Hidden/InternalErrorShader") waveMat = new Material(Shader.Find("Unlit/Color"));
-            waveMat.color = new Color(0.1f, 0.1f, 0.12f, 1f);
-            mr.material = waveMat;
+            Material waveMat = CreateEffectMaterial(new Color(0.1f, 0.025f, 0.04f, 1f));
+            if (waveMat != null) mr.sharedMaterial = waveMat;
         }
 
-        Rigidbody rb = airWave.AddComponent<Rigidbody>();
-        rb.useGravity = false;
-        rb.linearVelocity = airWave.transform.forward * 14f;
+        Collider projectileCollider = airWave.GetComponent<Collider>();
+        if (projectileCollider != null) projectileCollider.isTrigger = true;
 
-        Destroy(airWave, 2.5f);
+        RookAirSlashProjectile projectile = airWave.AddComponent<RookAirSlashProjectile>();
+        projectile.Initialize(playerTarget, 14f, 1, 2.5f, transform);
 
         yield return new WaitForSeconds(0.5f);
         yield return StartCoroutine(TransitionSword(restPos, restRot, 0.4f));
@@ -259,6 +320,7 @@ public class RookSwordCombat : MonoBehaviour
     IEnumerator TransitionSword(Vector3 targetPos, Vector3 targetRotEuler, float duration)
     {
         if (swordTransform == null) yield break;
+        duration = Mathf.Max(0.01f, duration);
 
         Vector3 startPos = swordTransform.localPosition;
         Quaternion startRot = swordTransform.localRotation;
@@ -268,23 +330,80 @@ public class RookSwordCombat : MonoBehaviour
         while (elapsed < duration)
         {
             elapsed += Time.deltaTime;
-            float t = elapsed / duration;
-            swordTransform.localPosition = Vector3.Lerp(startPos, targetPos, t);
-            swordTransform.localRotation = Quaternion.Slerp(startRot, targetRot, t);
+            float t = Mathf.Clamp01(elapsed / duration);
+            float eased = Mathf.SmoothStep(0f, 1f, t);
+            swordTransform.localPosition = Vector3.Lerp(startPos, targetPos, eased);
+            swordTransform.localRotation = Quaternion.Slerp(startRot, targetRot, eased);
             yield return null;
+        }
+
+        swordTransform.localPosition = targetPos;
+        swordTransform.localRotation = targetRot;
+    }
+
+    private void TryHitPlayer(int damage, float range)
+    {
+        if (hitPlayerThisAttack || playerTarget == null)
+            return;
+
+        if (Vector3.Distance(transform.position, playerTarget.position) > range)
+            return;
+
+        PlayerHealth health = playerTarget.GetComponentInParent<PlayerHealth>();
+        if (health == null)
+            health = playerTarget.GetComponent<PlayerHealth>();
+
+        if (health == null || health.IsDead)
+            return;
+
+        hitPlayerThisAttack = true;
+        health.TakeDamage(damage);
+        LastPawnAudioDirector.PlaySfx("PlayerHit", playerTarget.position, 0.7f);
+        CameraShake.TriggerShake(0.2f, 0.12f);
+    }
+
+    private void CheckCircularAoEHit(float radius)
+    {
+        Collider[] hits = Physics.OverlapSphere(transform.position, radius);
+        HashSet<int> damagedPlayers = new HashSet<int>();
+
+        for (int i = 0; i < hits.Length; i++)
+        {
+            if (hits[i] == null)
+                continue;
+
+            PlayerHealth health = hits[i].GetComponentInParent<PlayerHealth>();
+            if (health == null || health.IsDead ||
+                !damagedPlayers.Add(health.GetInstanceID()))
+                continue;
+
+            health.TakeDamage(2);
+            LastPawnAudioDirector.PlaySfx("PlayerHit", health.transform.position, 0.85f);
+            CameraShake.TriggerShake(0.3f, 0.2f);
         }
     }
 
-    void CheckCircularAoEHit(float radius)
+    private Material CreateEffectMaterial(Color color)
     {
-        Collider[] hits = Physics.OverlapSphere(transform.position, radius);
-        foreach (var hit in hits)
-        {
-            if (hit.CompareTag("Player"))
-            {
-                hit.SendMessage("TakeDamage", 2, SendMessageOptions.DontRequireReceiver);
-                CameraShake.TriggerShake(0.3f, 0.2f);
-            }
-        }
+        Shader shader = Shader.Find("Universal Render Pipeline/Unlit");
+        if (shader == null) shader = Shader.Find("Universal Render Pipeline/Lit");
+        if (shader == null) shader = Shader.Find("Standard");
+        if (shader == null)
+            return null;
+
+        Material material = new Material(shader);
+        if (material.HasProperty("_BaseColor"))
+            material.SetColor("_BaseColor", color);
+        if (material.HasProperty("_Color"))
+            material.SetColor("_Color", color);
+        transientEffectMaterials.Add(material);
+        return material;
+    }
+
+    private void OnDestroy()
+    {
+        for (int i = 0; i < transientEffectMaterials.Count; i++)
+            if (transientEffectMaterials[i] != null) Destroy(transientEffectMaterials[i]);
+        transientEffectMaterials.Clear();
     }
 }
